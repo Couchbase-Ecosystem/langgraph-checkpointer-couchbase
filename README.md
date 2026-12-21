@@ -18,13 +18,18 @@ This package provides a seamless way to persist LangGraph agent states in Couchb
 pip install langgraph-checkpointer-couchbase
 ```
 
+The [Quick Start](#quick-start) agent also uses LangChain, LangChain OpenAI and python-dotenv. They are not needed by the saver itself; install them with the `examples` extra:
+
+```bash
+pip install "langgraph-checkpointer-couchbase[examples]"
+```
+
 ## Requirements
 
 - Python 3.10+
 - Couchbase Server (7.0+ recommended)
-- Couchbase Python SDK 4.6.4+
-- LangGraph 1.2.15+
-- LangChain 1.1.3+ and LangChain OpenAI 1.1.3+
+- Couchbase Python SDK 4.6.4+ (below 5)
+- LangGraph 1.2.15+, with `langgraph-checkpoint` 4.3+ (below 5)
 
 ## Prerequisites
 
@@ -169,9 +174,10 @@ export CB_CLUSTER=couchbase://localhost CB_USERNAME=Administrator CB_PASSWORD=pa
 pytest tests/test_checkpointer.py
 ```
 
-The end-to-end agent example in `tests/agent_e2e_test.py` additionally requires `OPENAI_API_KEY`:
+The end-to-end agent example in `tests/agent_e2e_test.py` additionally requires the `examples` extra and `OPENAI_API_KEY`:
 
 ```bash
+pip install -e ".[examples]"
 python tests/agent_e2e_test.py
 ```
 
