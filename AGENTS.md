@@ -38,7 +38,7 @@ Agents prepare step 1 only. Do not create tags or releases, and do not dispatch 
 | `dependencies` | Dependency updates | `deps:` title or a `deps` scope, `pyproject.toml` |
 | `skip-changelog` | Chores that should not appear in the notes | `(release)` scope |
 
-The path rules are read from the base branch, so a change to `.github/labeler.yml` only applies to PR events after it is merged.
+The labeler runs on `pull_request` (GitHub blocks `pull_request_target` on public repositories by default). It labels PRs from branches in this repository and skips PRs from forks, which a maintainer labels by hand. The path rules are read from the PR's own commit, so a PR that changes `.github/labeler.yml` is labelled by its own rules.
 
 ### Version bumps in dependency upgrade PRs
 
