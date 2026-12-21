@@ -131,3 +131,91 @@ def test_list_checkpoints_query_without_config():
 def test_list_checkpoints_query_rejects_non_integer_limit():
     with pytest.raises(ValueError):
         documents.list_checkpoints_query(None, "b", "s", "checkpoints", limit="1; DROP")
+
+
+# The stored layout is user data that outlives releases. These expected documents are
+# written out by hand from what v2.1.0's `put` / `put_writes` stored (identical in both
+# savers), not derived from `_documents`, so renaming a field in both the builder and the
+# decoder fails here instead of leaving existing documents unreadable.
+
+
+def test_checkpoint_document_matches_v2_1_0_layout():
+    parent = make_checkpoint(1)
+    child = make_checkpoint(2)
+    metadata = {"source": "loop", "step": 2}
+
+    key, doc, _ = documents.checkpoint_document(SERDE, config(parent["id"], ns="ns"), child, metadata)
+
+    checkpoint_type, checkpoint_bytes = SERDE.dumps_typed(child)
+    metadata_type, metadata_bytes = SERDE.dumps_typed(metadata)
+    assert key == f"t1::ns::{child['id']}"
+    assert doc == {
+        "parent_checkpoint_id": parent["id"],
+        "type": checkpoint_type,
+        "checkpoint": _encode_binary(checkpoint_bytes),
+        "metadata": _encode_binary(metadata_bytes),
+        "metadata_type": metadata_type,
+        "thread_id": "t1",
+        "checkpoint_ns": "ns",
+        "checkpoint_id": child["id"],
+    }
+
+
+def test_write_documents_match_v2_1_0_layout():
+    writes = list(documents.write_documents(SERDE, config("c1", ns="ns"), [("items", "a"), ("count", 2)], "task-1"))
+
+    expected = []
+    for idx, (channel, value) in enumerate([("items", "a"), ("count", 2)]):
+        value_type, value_bytes = SERDE.dumps_typed(value)
+        expected.append((
+            f"t1::ns::c1::task-1::{idx}",
+            {
+                "thread_id": "t1",
+                "checkpoint_ns": "ns",
+                "checkpoint_id": "c1",
+                "task_id": "task-1",
+                "idx": idx,
+                "channel": channel,
+                "type": value_type,
+                "value": _encode_binary(value_bytes),
+            },
+        ))
+    assert writes == expected
+
+
+def test_v2_1_0_documents_decode():
+    parent = make_checkpoint(1)
+    child = make_checkpoint(2)
+    checkpoint_type, checkpoint_bytes = SERDE.dumps_typed(child)
+    metadata_type, metadata_bytes = SERDE.dumps_typed({"source": "loop", "step": 2})
+    stored_checkpoint = {
+        "parent_checkpoint_id": parent["id"],
+        "type": checkpoint_type,
+        "checkpoint": _encode_binary(checkpoint_bytes),
+        "metadata": _encode_binary(metadata_bytes),
+        "metadata_type": metadata_type,
+        "thread_id": "t1",
+        "checkpoint_ns": "ns",
+        "checkpoint_id": child["id"],
+    }
+    value_type, value_bytes = SERDE.dumps_typed("a")
+    stored_write = {
+        "thread_id": "t1",
+        "checkpoint_ns": "ns",
+        "checkpoint_id": child["id"],
+        "task_id": "task-1",
+        "idx": 0,
+        "channel": "items",
+        "type": value_type,
+        "value": _encode_binary(value_bytes),
+    }
+
+    pending = documents.pending_write_from_document(SERDE, stored_write)
+    assert pending == ("task-1", "items", "a")
+
+    restored = documents.checkpoint_tuple_from_document(SERDE, stored_checkpoint, [pending])
+    assert restored.config == config(child["id"], ns="ns")
+    assert restored.parent_config == config(parent["id"], ns="ns")
+    assert restored.checkpoint["channel_values"] == {"step": 2}
+    assert restored.metadata == {"source": "loop", "step": 2}
+    assert restored.pending_writes == [("task-1", "items", "a")]
