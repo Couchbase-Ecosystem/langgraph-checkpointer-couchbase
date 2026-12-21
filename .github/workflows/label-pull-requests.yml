@@ -7,13 +7,15 @@ name: Label pull requests
 # Labels are only ever added, never removed, so a maintainer's correction is kept on the next
 # push. It labels what the diff and the title prove, and stays quiet otherwise.
 #
-# pull_request_target rather than pull_request, because the token given to a forked
-# `pull_request` run is read-only and could not label anything. Nothing from the head branch is
-# checked out or executed here, and the PR title and body reach the script only through `env`,
-# never through `${{ }}` interpolation.
+# `pull_request`, not `pull_request_target`: GitHub's default Actions policy blocks
+# `pull_request_target` on public repositories (https://gh.io/securely-using-pull_request_target).
+# A `pull_request` run for a branch in this repository gets the write permissions declared below.
+# A run for a fork only gets a read-only token, so fork PRs are skipped and labelled by hand.
+# Nothing from the head branch is checked out or executed here, and the PR title and body reach
+# the script only through `env`, never through `${{ }}` interpolation.
 
 on:
-  pull_request_target:
+  pull_request:
     # `edited` covers a title being fixed after the PR was opened.
     types: [opened, reopened, synchronize, edited, ready_for_review]
 
@@ -30,6 +32,8 @@ permissions:
 jobs:
   label:
     name: Apply release-note labels
+    # Fork PRs get a read-only token; label those by hand.
+    if: github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -58,8 +62,8 @@ jobs:
           skip-changelog|ededed|Version bumps and chores kept out of the release notes
           LABELS
 
-      # Path rules live in .github/labeler.yml. Under pull_request_target the action reads that
-      # config from the base branch, not from the PR.
+      # Path rules live in .github/labeler.yml. Under pull_request the action reads that config
+      # from the PR's own commit, so a PR that edits it is labelled by its own rules.
       - name: Label by changed paths
         uses: actions/labeler@v7
         with:
