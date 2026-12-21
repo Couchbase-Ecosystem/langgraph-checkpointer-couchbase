@@ -5,6 +5,10 @@ on:
     branches:
       - main
   workflow_dispatch:
+  # Weekly run on the newest dependency releases, so an upstream release that breaks the
+  # saver turns CI red before a user reports it.
+  schedule:
+    - cron: "0 6 * * 1"
 
 permissions:
   contents: read
@@ -17,7 +21,13 @@ jobs:
       matrix:
         python-version: ["3.10", "3.11", "3.12", "3.13", "3.14"]
         couchbase-version: ["enterprise-7.6.12", "enterprise-8.0.3"]
-    name: test (py${{ matrix.python-version }}, ${{ matrix.couchbase-version }})
+        resolution: ["highest"]
+        include:
+          # Installs the lowest versions pyproject.toml allows, so the declared floors stay true.
+          - python-version: "3.10"
+            couchbase-version: "enterprise-8.0.3"
+            resolution: "lowest-direct"
+    name: test (py${{ matrix.python-version }}, ${{ matrix.couchbase-version }}${{ matrix.resolution == 'lowest-direct' && ', floors' || '' }})
     services:
       couchbase:
         image: couchbase:${{ matrix.couchbase-version }}
@@ -40,7 +50,18 @@ jobs:
           python-version: ${{ matrix.python-version }}
 
       - name: Install Dependencies
-        run: pip install -e . pytest pytest-asyncio hatch
+        env:
+          RESOLUTION: ${{ matrix.resolution }}
+        run: |
+          if [[ "$RESOLUTION" == "lowest-direct" ]]; then
+            # Floors apply to the package only; test tools are installed at their newest.
+            pip install uv
+            uv pip install --system --resolution lowest-direct -e .
+            pip install pytest pytest-asyncio hatch
+          else
+            pip install -e . pytest pytest-asyncio hatch
+          fi
+          pip list | grep -iE '^(couchbase|langgraph|langgraph-checkpoint|langchain-core) '
 
       - name: Initialize Couchbase
         env:
