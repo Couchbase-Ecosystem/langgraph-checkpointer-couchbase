@@ -3,7 +3,9 @@
 - Packaging uses hatch/pip (`pyproject.toml`, `hatchling`). Do not add a lockfile or switch package managers.
 - PR validation is `.github/workflows/ci.yaml`: it starts a Couchbase container, creates the bucket/scope, creates the recommended indexes, runs `pytest tests/test_checkpointer.py`, then `hatch build`.
 - Local validation needs a Couchbase cluster with an existing bucket and scope (see "Running the Tests" in `README.md`). The saver creates its own collections but not indexes; without the README indexes, sequential-scan reads can miss just-written checkpoints and tests flake.
-- `tests/agent_e2e_test.py` is the README agent flow and needs `OPENAI_API_KEY`; it is not run in CI.
+- `tests/agent_e2e_test.py` is the README agent flow and needs the `examples` extra (`pip install -e ".[examples]"`) and `OPENAI_API_KEY`; it is not run in CI.
+- Runtime `dependencies` list only what the package imports. Example-only packages go in the `examples` extra.
+- Dependencies get floors only, except packages whose API the saver implements or calls directly (`langgraph-checkpoint`, `couchbase`), which are capped below their next major. Raise a cap in a patch release once CI passes on the new major.
 
 ## Release Process
 

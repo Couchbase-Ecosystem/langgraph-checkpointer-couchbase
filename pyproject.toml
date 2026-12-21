@@ -25,14 +25,21 @@ classifiers = [
   "Programming Language :: Python :: Implementation :: PyPy",
 ]
 dependencies = [
-  "couchbase>=4.6.4",
+  # Upper bounds only on packages whose API the saver implements or calls directly;
+  # loosen them in a patch release once CI passes on the new major.
+  "couchbase>=4.6.4,<5",
   "langgraph>=1.2.15",
-  "langchain-openai>=1.1.3",
-  "pydantic>=2.12.5",
-  "typing_extensions>=4.15.0",
-  "langchain>=1.1.3",
-  "python-dotenv>=1.0.0",
+  "langgraph-checkpoint>=4.3.0,<5",
+  "langchain-core>=1.4.7",
   "reo-census>=0.1.2",
+]
+
+[project.optional-dependencies]
+# The README agent example and tests/agent_e2e_test.py; the saver itself does not use these.
+examples = [
+  "langchain>=1.3.9",
+  "langchain-openai>=1.1.14",
+  "python-dotenv>=1.2.2",
 ]
 
 [project.urls]
