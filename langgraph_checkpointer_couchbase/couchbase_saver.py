@@ -247,10 +247,12 @@ class CouchbaseSaver(BaseCheckpointSaver):
         Yields:
             Iterator[CheckpointTuple]: An iterator of checkpoint tuples.
         """
-        for row in self._query(*documents.list_checkpoints_query(
+        rows = self._query(*documents.list_checkpoints_query(
             config, self.checkpoints_keyspace, filter=filter, before=before, limit=limit,
-        )):
-            yield documents.checkpoint_tuple_from_document(self.serde, row[self.checkpoints_collection_name])
+        ))
+        docs = (row[self.checkpoints_collection_name] for row in rows)
+        for doc in documents.select_documents(self.serde, docs, filter, limit):
+            yield documents.checkpoint_tuple_from_document(self.serde, doc)
 
     def put(
             self,

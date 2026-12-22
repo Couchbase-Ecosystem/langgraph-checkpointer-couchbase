@@ -265,10 +265,12 @@ class AsyncCouchbaseSaver(BaseCheckpointSaver):
         Yields:
             AsyncIterator[CheckpointTuple]: An asynchronous iterator of checkpoint tuples.
         """
-        async for row in self._query(*documents.list_checkpoints_query(
+        rows = self._query(*documents.list_checkpoints_query(
             config, self.checkpoints_keyspace, filter=filter, before=before, limit=limit,
-        )):
-            yield documents.checkpoint_tuple_from_document(self.serde, row[self.checkpoints_collection_name])
+        ))
+        docs = (row[self.checkpoints_collection_name] async for row in rows)
+        async for doc in documents.aselect_documents(self.serde, docs, filter, limit):
+            yield documents.checkpoint_tuple_from_document(self.serde, doc)
 
     async def aput(
             self,

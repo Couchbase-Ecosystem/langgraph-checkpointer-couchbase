@@ -187,6 +187,44 @@ async def test_async_put_get_list_and_writes(async_saver):
     assert [t.checkpoint["id"] for t in limited] == [second["id"]]
 
 
+def put_three(put, config):
+    """Store three checkpoints with metadata sources input, loop, loop; return their ids, newest first."""
+    ids = []
+    for step, source in enumerate(["input", "loop", "loop"]):
+        checkpoint = make_checkpoint(step)
+        config = put(config, checkpoint, {"source": source, "step": step}, {})
+        ids.append(checkpoint["id"])
+    return list(reversed(ids))
+
+
+def test_sync_list_filters_on_metadata(saver):
+    config = new_thread_config()
+    newest, middle, oldest = put_three(saver.put, config)
+
+    assert [t.checkpoint["id"] for t in saver.list(config, filter={"source": "loop"})] == [newest, middle]
+    assert [t.checkpoint["id"] for t in saver.list(config, filter={"source": "input"})] == [oldest]
+    assert [t.checkpoint["id"] for t in saver.list(config, filter={"source": "loop"}, limit=1)] == [newest]
+    assert [t.checkpoint["id"] for t in saver.list(config, filter={"source": "input", "step": 0}, limit=5)] == [oldest]
+    assert list(saver.list(config, filter={"source": "update"})) == []
+
+
+@pytest.mark.asyncio
+async def test_async_list_filters_on_metadata(async_saver):
+    saver = async_saver
+    config = new_thread_config()
+    ids = []
+    current = config
+    for step, source in enumerate(["input", "loop", "loop"]):
+        checkpoint = make_checkpoint(step)
+        current = await saver.aput(current, checkpoint, {"source": source, "step": step}, {})
+        ids.append(checkpoint["id"])
+    oldest, middle, newest = ids
+
+    assert [t.checkpoint["id"] async for t in saver.alist(config, filter={"source": "loop"})] == [newest, middle]
+    assert [t.checkpoint["id"] async for t in saver.alist(config, filter={"source": "loop"}, limit=1)] == [newest]
+    assert [t.checkpoint["id"] async for t in saver.alist(config, filter={"source": "input"})] == [oldest]
+
+
 def test_sync_reads_checkpoint_without_metadata(saver):
     config = new_thread_config()
     key, doc, checkpoint = checkpoint_document_without_metadata(saver, config)

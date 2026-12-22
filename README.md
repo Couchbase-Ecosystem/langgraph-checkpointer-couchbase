@@ -220,7 +220,7 @@ The saver runs the same few SQL++ queries on every agent step: load the latest c
 
 Prepared statements also let Couchbase Server's query plan stability save and reuse the saver's known-good plans in every capture mode, including the mode that captures prepared statements only. That protects agent runs against a plan regression after a server upgrade.
 
-Each query shape is one prepared statement. Values, including `limit`, are passed as parameters, so the number of prepared statements doesn't grow with threads or limits. Calling `list()` with different `filter` keys or with and without `before` gives a few more shapes. The [recommended indexes](#recommended-indexes) still matter: prepared statements reuse a plan, they don't make a bad one fast.
+Each query shape is one prepared statement. Values, including `limit`, are passed as parameters, so the number of prepared statements doesn't grow with threads or limits; `list()` with and without `before` gives one more shape. Metadata is stored encoded, so `list(filter=...)` matches it in Python after the query, the same way as LangGraph's in-memory saver: a filter never changes the statement. The [recommended indexes](#recommended-indexes) still matter: prepared statements reuse a plan, they don't make a bad one fast.
 
 The database user needs no extra roles: `query_select` covers preparing and executing these statements.
 

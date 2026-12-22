@@ -7,7 +7,7 @@ values. Keeping it in one place stops the two savers from drifting apart, and
 lets the layout be tested without a cluster.
 """
 import logging
-from typing import Any, Dict, Iterable, Iterator, List, Optional, Sequence, Tuple
+from typing import Any, AsyncIterable, AsyncIterator, Dict, Iterable, Iterator, List, Optional, Sequence, Tuple
 
 from langchain_core.runnables import RunnableConfig
 from langgraph.checkpoint.base import (
@@ -73,7 +73,12 @@ def list_checkpoints_query(
     before: Optional[RunnableConfig] = None,
     limit: Optional[int] = None,
 ) -> Query:
-    """Query for checkpoints, newest first."""
+    """Query for checkpoints, newest first.
+
+    Metadata is stored encoded, so SQL++ cannot filter on it: ``filter`` is applied in
+    Python by ``select_documents``. With a filter, the statement has no ``LIMIT``, because
+    the limit has to count matching checkpoints, not rows.
+    """
     query = f"SELECT * FROM {keyspace} WHERE 1=1"
     params: List[Any] = []
 
@@ -81,18 +86,13 @@ def list_checkpoints_query(
         query += " AND thread_id = $1 AND checkpoint_ns = $2"
         params.extend([config["configurable"]["thread_id"], config["configurable"].get("checkpoint_ns", "")])
 
-    if filter:
-        for key, value in filter.items():
-            query += f" AND metadata.{key} = ${len(params) + 1}"
-            params.append(value)
-
     if before is not None:
         query += f" AND checkpoint_id < ${len(params) + 1}"
         params.append(before["configurable"]["checkpoint_id"])
 
     query += " ORDER BY checkpoint_id DESC"
 
-    if limit is not None:
+    if limit is not None and not filter:
         # A parameter, not literal text, so every limit shares one prepared statement.
         query += f" LIMIT ${len(params) + 1}"
         params.append(int(limit))
@@ -190,6 +190,63 @@ def pending_writes_from_documents(
     return pending_writes
 
 
+def _metadata_from_document(serde: SerializerProtocol, doc: Dict[str, Any]) -> Optional[CheckpointMetadata]:
+    if not doc.get("metadata"):
+        return None
+    return serde.loads_typed((doc.get("metadata_type", DEFAULT_METADATA_TYPE), _decode_binary(doc["metadata"])))
+
+
+def metadata_matches(serde: SerializerProtocol, doc: Dict[str, Any], filter: Optional[Dict[str, Any]]) -> bool:
+    """Whether a checkpoint document's metadata has every key/value in ``filter``.
+
+    Matches LangGraph's in-memory saver: each filter key must equal the top-level metadata value.
+    """
+    if not filter:
+        return True
+    metadata = _metadata_from_document(serde, doc) or {}
+    return all(value == metadata.get(key) for key, value in filter.items())
+
+
+def select_documents(
+    serde: SerializerProtocol,
+    docs: Iterable[Dict[str, Any]],
+    filter: Optional[Dict[str, Any]],
+    limit: Optional[int],
+) -> Iterator[Dict[str, Any]]:
+    """The checkpoint documents ``list`` returns: those matching ``filter``, at most ``limit``."""
+    remaining = None if limit is None else int(limit)
+    if remaining is not None and remaining <= 0:
+        return
+    for doc in docs:
+        if not metadata_matches(serde, doc, filter):
+            continue
+        yield doc
+        if remaining is not None:
+            remaining -= 1
+            if remaining == 0:
+                return
+
+
+async def aselect_documents(
+    serde: SerializerProtocol,
+    docs: AsyncIterable[Dict[str, Any]],
+    filter: Optional[Dict[str, Any]],
+    limit: Optional[int],
+) -> AsyncIterator[Dict[str, Any]]:
+    """Async ``select_documents``."""
+    remaining = None if limit is None else int(limit)
+    if remaining is not None and remaining <= 0:
+        return
+    async for doc in docs:
+        if not metadata_matches(serde, doc, filter):
+            continue
+        yield doc
+        if remaining is not None:
+            remaining -= 1
+            if remaining == 0:
+                return
+
+
 def checkpoint_tuple_from_document(
     serde: SerializerProtocol,
     doc: Dict[str, Any],
@@ -204,11 +261,7 @@ def checkpoint_tuple_from_document(
         "checkpoint_ns": doc["checkpoint_ns"],
     }
     checkpoint = serde.loads_typed((doc["type"], _decode_binary(doc["checkpoint"])))
-    metadata = (
-        serde.loads_typed((doc.get("metadata_type", DEFAULT_METADATA_TYPE), _decode_binary(doc["metadata"])))
-        if doc.get("metadata")
-        else None
-    )
+    metadata = _metadata_from_document(serde, doc)
     parent_checkpoint_id = doc.get("parent_checkpoint_id")
     return CheckpointTuple(
         {"configurable": {**configurable, "checkpoint_id": doc["checkpoint_id"]}},
