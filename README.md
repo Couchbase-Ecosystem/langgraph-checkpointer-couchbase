@@ -143,6 +143,17 @@ async with AsyncCouchbaseSaver.from_cluster(
 await cluster.close()
 ```
 
+### Deleting a Thread
+
+To delete a conversation, remove every checkpoint and pending write of its thread, in all namespaces:
+
+```python
+checkpointer.delete_thread("1")          # CouchbaseSaver
+await checkpointer.adelete_thread("2")   # AsyncCouchbaseSaver
+```
+
+It needs no extra roles: the saver finds the documents with SQL++ (`query_select`) and removes them by key (`data_writer`). Deleting a thread that doesn't exist does nothing.
+
 ## JWT Authentication
 
 Couchbase Server 8.5 and later accept JSON Web Tokens from an identity provider configured on the cluster. Both savers support them.

@@ -66,6 +66,15 @@ def pending_writes_query(checkpoint_doc: Dict[str, Any], keyspace: str) -> Query
     return query, params
 
 
+def thread_document_ids_query(thread_id: str, keyspace: str) -> Query:
+    """Query for the keys of every document of a thread, in all namespaces.
+
+    ``delete_thread`` removes them with KV operations, which need only ``data_writer``;
+    a SQL++ ``DELETE`` would need ``query_delete`` too.
+    """
+    return f"SELECT RAW META().id FROM {keyspace} WHERE thread_id = $1", [str(thread_id)]
+
+
 def list_checkpoints_query(
     config: Optional[RunnableConfig],
     keyspace: str,

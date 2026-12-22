@@ -7,8 +7,8 @@ from langchain_core.runnables import RunnableConfig
 from acouchbase.cluster import Cluster as ACluster
 from acouchbase.bucket import Bucket as ABucket
 from couchbase.auth import JwtAuthenticator
-from couchbase.options import ClusterOptions, ExistsOptions, QueryOptions, UpsertOptions
-from couchbase.exceptions import CollectionAlreadyExistsException, CouchbaseException
+from couchbase.options import ClusterOptions, ExistsOptions, QueryOptions, RemoveOptions, UpsertOptions
+from couchbase.exceptions import CollectionAlreadyExistsException, CouchbaseException, DocumentNotFoundException
 from couchbase.n1ql import QueryScanConsistency
 
 from langgraph.checkpoint.base import (
@@ -298,6 +298,23 @@ class AsyncCouchbaseSaver(BaseCheckpointSaver):
         collection = self.bucket.scope(self.scope_name).collection(self.checkpoints_collection_name)
         await collection.upsert(key, doc, UpsertOptions(timeout=DEFAULT_TIMEOUT))
         return next_config
+
+    async def adelete_thread(self, thread_id: str) -> None:
+        """Delete every checkpoint and pending write of a thread, in all namespaces.
+
+        Needs only the roles the saver already uses: ``query_select`` to find the documents and
+        ``data_writer`` to remove them. Deleting a thread that doesn't exist does nothing.
+        """
+        for keyspace, collection in (
+            (self.checkpoints_keyspace, self.checkpoints_collection),
+            (self.checkpoint_writes_keyspace, self.checkpoint_writes_collection),
+        ):
+            keys = [key async for key in self._query(*documents.thread_document_ids_query(thread_id, keyspace))]
+            for key in keys:
+                try:
+                    await collection.remove(key, RemoveOptions(timeout=DEFAULT_TIMEOUT))
+                except DocumentNotFoundException:
+                    pass  # already gone, e.g. removed by a concurrent delete
 
     async def aput_writes(
             self,

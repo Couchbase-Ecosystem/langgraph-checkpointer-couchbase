@@ -391,3 +391,9 @@ async def test_aselect_documents_matches_select_documents():
 
     selected = [d["checkpoint_id"] async for d in documents.aselect_documents(SERDE, docs(), {"source": "input"}, 1)]
     assert selected == ["c3"]
+
+
+def test_thread_document_ids_query_covers_every_namespace():
+    query, params = documents.thread_document_ids_query("t1", KEYSPACE)
+    assert query == f"SELECT RAW META().id FROM {KEYSPACE} WHERE thread_id = $1"
+    assert params == ["t1"]
