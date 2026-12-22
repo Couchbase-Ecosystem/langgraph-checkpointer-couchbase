@@ -2,10 +2,13 @@
 
 These need no Couchbase cluster.
 """
+from unittest import mock
+
 import pytest
 from langgraph.checkpoint.base import empty_checkpoint
 from langgraph.checkpoint.serde.jsonplus import JsonPlusSerializer
 
+import langgraph_checkpointer_couchbase
 from langgraph_checkpointer_couchbase import _documents as documents
 from langgraph_checkpointer_couchbase.utils import _encode_binary
 
@@ -138,9 +141,9 @@ def test_list_checkpoints_query_numbers_parameters_in_order():
         " AND thread_id = $1 AND checkpoint_ns = $2"
         " AND metadata.source = $3"
         " AND checkpoint_id < $4"
-        " ORDER BY checkpoint_id DESC LIMIT 5"
+        " ORDER BY checkpoint_id DESC LIMIT $5"
     )
-    assert params == ["t1", "", "loop", "c9"]
+    assert params == ["t1", "", "loop", "c9", 5]
 
 
 def test_list_checkpoints_query_without_config():
@@ -155,8 +158,27 @@ def test_list_checkpoints_query_rejects_non_integer_limit():
 
 
 def test_list_checkpoints_query_truncates_float_limit():
-    query, _ = documents.list_checkpoints_query(None, KEYSPACE, limit=2.9)
-    assert query.endswith(" LIMIT 2")
+    query, params = documents.list_checkpoints_query(None, KEYSPACE, limit=2.9)
+    assert query.endswith(" LIMIT $1")
+    assert params == [2]
+
+
+def test_list_checkpoints_query_text_does_not_depend_on_limit():
+    # Prepared statements are cached by text: one statement must serve every limit.
+    texts = {documents.list_checkpoints_query(config(), KEYSPACE, limit=n)[0] for n in (1, 5, 100)}
+    assert len(texts) == 1
+
+
+def test_query_texts_do_not_contain_values():
+    # Values go in parameters, so each query shape is one prepared statement (and one captured plan).
+    secret = "value-that-must-not-appear"
+    values = {"configurable": {"thread_id": secret, "checkpoint_ns": secret, "checkpoint_id": secret}}
+    texts = [
+        documents.get_checkpoint_query(values, KEYSPACE)[0],
+        documents.pending_writes_query(values["configurable"], KEYSPACE)[0],
+        documents.list_checkpoints_query(values, KEYSPACE, filter={"source": secret}, before=values, limit=3)[0],
+    ]
+    assert all(secret not in text for text in texts)
 
 
 # The stored layout is user data that outlives releases. These expected documents are
@@ -245,3 +267,14 @@ def test_v2_1_0_documents_decode():
     assert restored.checkpoint["channel_values"] == {"step": 2}
     assert restored.metadata == {"source": "loop", "step": 2}
     assert restored.pending_writes == [("task-1", "items", "a")]
+
+
+@pytest.mark.parametrize("saver_cls", ["CouchbaseSaver", "AsyncCouchbaseSaver"])
+def test_savers_run_queries_as_prepared_statements(saver_cls):
+    # Prepared statements are planned once and can be captured by query plan stability in every mode.
+    cluster = mock.MagicMock()
+    saver = getattr(langgraph_checkpointer_couchbase, saver_cls)(cluster, "b", "s", "checkpoints", "checkpoint_writes")
+    saver._query("SELECT 1", ["p"])
+    _, options = cluster.query.call_args.args
+    assert options.get("adhoc") is False
+    assert options.get("positional_parameters") == ["p"]

@@ -214,6 +214,16 @@ CREATE INDEX idx_checkpoint_writes_thread IF NOT EXISTS
   ON `test`.`langgraph`.`checkpoint_writes`(thread_id, checkpoint_ns, checkpoint_id);
 ```
 
+## Prepared Statements and Plan Stability
+
+The saver runs the same few SQL++ queries on every agent step: load the latest checkpoint, load its pending writes, and list checkpoints. It runs them as prepared statements (`QueryOptions(adhoc=False)`): the SDK prepares each statement once and then executes it by name, so the Query Service doesn't plan the query again on every step.
+
+Prepared statements also let Couchbase Server's query plan stability save and reuse the saver's known-good plans in every capture mode, including the mode that captures prepared statements only. That protects agent runs against a plan regression after a server upgrade.
+
+Each query shape is one prepared statement. Values, including `limit`, are passed as parameters, so the number of prepared statements doesn't grow with threads or limits. Calling `list()` with different `filter` keys or with and without `before` gives a few more shapes. The [recommended indexes](#recommended-indexes) still matter: prepared statements reuse a plan, they don't make a bad one fast.
+
+The database user needs no extra roles: `query_select` covers preparing and executing these statements.
+
 ## Configuration Options
 
 | Parameter | Description | Default |

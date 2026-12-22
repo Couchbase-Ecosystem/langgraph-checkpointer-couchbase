@@ -185,9 +185,15 @@ class CouchbaseSaver(BaseCheckpointSaver):
         self.cluster.set_authenticator(JwtAuthenticator(token))
 
     def _query(self, statement: str, params: list):
+        # Prepared (adhoc=False): the SDK prepares each statement once and then executes it by
+        # name, so the server plans it once, and plan stability can capture its plan.
         return self.cluster.query(
             statement,
-            QueryOptions(positional_parameters=params, scan_consistency=QueryScanConsistency.REQUEST_PLUS),
+            QueryOptions(
+                adhoc=False,
+                positional_parameters=params,
+                scan_consistency=QueryScanConsistency.REQUEST_PLUS,
+            ),
         )
 
     def get_tuple(self, config: RunnableConfig) -> Optional[CheckpointTuple]:

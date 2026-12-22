@@ -93,7 +93,9 @@ def list_checkpoints_query(
     query += " ORDER BY checkpoint_id DESC"
 
     if limit is not None:
-        query += f" LIMIT {int(limit)}"
+        # A parameter, not literal text, so every limit shares one prepared statement.
+        query += f" LIMIT ${len(params) + 1}"
+        params.append(int(limit))
 
     return query, params
 
