@@ -53,12 +53,18 @@ def test_root_checkpoint_has_no_parent_config():
     assert documents.checkpoint_tuple_from_document(SERDE, doc).parent_config is None
 
 
-@pytest.mark.parametrize("stored", [None, ""])
+_MISSING = object()
+
+
+@pytest.mark.parametrize("stored", [None, "", _MISSING])
 def test_document_without_metadata_decodes_to_none(stored):
-    # Both savers used to differ here: the async saver returned None, the sync
-    # saver raised while base64-decoding None.
+    # The sync saver used to raise here (KeyError in get_tuple when the field was
+    # absent, TypeError in list when it was None); the async saver returned None.
     _, doc, _ = documents.checkpoint_document(SERDE, config(), make_checkpoint(1), {})
-    doc["metadata"] = stored
+    if stored is _MISSING:
+        del doc["metadata"]
+    else:
+        doc["metadata"] = stored
     assert documents.checkpoint_tuple_from_document(SERDE, doc).metadata is None
 
 
@@ -131,6 +137,11 @@ def test_list_checkpoints_query_without_config():
 def test_list_checkpoints_query_rejects_non_integer_limit():
     with pytest.raises(ValueError):
         documents.list_checkpoints_query(None, "b", "s", "checkpoints", limit="1; DROP")
+
+
+def test_list_checkpoints_query_truncates_float_limit():
+    query, _ = documents.list_checkpoints_query(None, "b", "s", "checkpoints", limit=2.9)
+    assert query.endswith(" LIMIT 2")
 
 
 # The stored layout is user data that outlives releases. These expected documents are
