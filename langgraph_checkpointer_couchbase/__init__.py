@@ -8,9 +8,10 @@ if sys.version_info < (3, 10):
     )
 
 from .async_cb_saver import AsyncCouchbaseSaver
+from ._connection import MissingCollectionsError
 from .couchbase_saver import CouchbaseSaver
 
-__all__ = ["CouchbaseSaver", "AsyncCouchbaseSaver"]
+__all__ = ["CouchbaseSaver", "AsyncCouchbaseSaver", "MissingCollectionsError"]
 
 # --- Package-level telemetry (non-blocking, fire-and-forget) ---
 import langgraph_checkpointer_couchbase.telemetry  # noqa: F401, E402

@@ -27,7 +27,7 @@ pip install "langgraph-checkpointer-couchbase[examples]"
 ## Requirements
 
 - Python 3.10+
-- Couchbase Server (7.0+ recommended)
+- Couchbase Server (7.0+ recommended; 8.5+ for [JWT authentication](#jwt-authentication))
 - Couchbase Python SDK 4.6.4+ (below 5)
 - LangGraph 1.2.15+, with `langgraph-checkpoint` 4.3+ (below 5)
 
@@ -143,6 +143,66 @@ async with AsyncCouchbaseSaver.from_cluster(
 await cluster.close()
 ```
 
+## JWT Authentication
+
+Couchbase Server 8.5 and later accept JSON Web Tokens from an identity provider configured on the cluster. Both savers support them.
+
+Pass the token to `from_conn_info` instead of a username and password:
+
+```python
+with CouchbaseSaver.from_conn_info(
+        cb_conn_str="couchbases://localhost",
+        cb_jwt_token=token,
+        bucket_name="test",
+        scope_name="langgraph",
+    ) as checkpointer:
+    ...
+```
+
+`AsyncCouchbaseSaver.from_conn_info` takes the same argument. Pass either `cb_jwt_token`, or `cb_username` and `cb_password`; passing both or neither raises `ValueError`.
+
+You can also connect the cluster yourself with `JwtAuthenticator` and use `from_cluster`:
+
+```python
+from couchbase.auth import JwtAuthenticator
+
+cluster = await ACluster.connect("couchbases://localhost", ClusterOptions(JwtAuthenticator(token)))
+async with AsyncCouchbaseSaver.from_cluster(cluster=cluster, bucket_name="test", scope_name="langgraph") as checkpointer:
+    ...
+```
+
+### Refreshing the token
+
+The saver does not fetch or refresh tokens. Get a new token from your identity provider before the current one expires and pass it to `update_jwt_token`. Open connections re-authenticate with the new token, and the saver keeps working without reconnecting:
+
+```python
+checkpointer.update_jwt_token(new_token)
+```
+
+`update_jwt_token` is synchronous on both savers. It works whichever way the saver was built, as long as the cluster uses a JWT; on a cluster that uses a username and password, the Couchbase SDK raises `InvalidArgumentException`.
+
+### Errors
+
+The saver passes the Couchbase SDK's exceptions through unchanged:
+
+- An invalid or expired token at connect time raises `couchbase.exceptions.AuthenticationException` from `from_conn_info`, or from `Cluster(...)` / `ACluster.connect(...)` if you connect yourself.
+- `update_jwt_token` doesn't validate the token. If the new token is rejected, the next operation fails: writes with `RequestCanceledException`, queries with `AuthenticationException`. Calling `update_jwt_token` again with a valid token recovers without reconnecting.
+
+### Roles
+
+The user the token maps to needs these roles on the bucket:
+
+- `data_reader` and `data_writer`, to read and write checkpoints
+- `query_select`, to look checkpoints up and list them
+
+The saver tries to create its two collections when it starts. To let it, also grant `scope_admin` (Manage Scopes) on the bucket. Without it, create the `checkpoints` and `checkpoint_writes` collections ahead of time: the saver then uses them, and raises `MissingCollectionsError`, naming the missing collections, if they don't exist.
+
+### TLS
+
+Use a `couchbases://` connection string. The data service accepts token login only over TLS: with `couchbase://`, connecting fails with `AuthenticationException`, and the SDK log says `Unsupported mechanism`. `from_conn_info` emits a `UserWarning` when `cb_jwt_token` is used without a `couchbases://` connection string. Configure the cluster's CA certificate as usual, for example with `ClusterOptions(..., trust_store_path=...)`.
+
+The cluster fetches the identity provider's signing keys itself. In production, use an `https://` endpoint for them, so the keys can't be tampered with in transit.
+
 ## Recommended Indexes
 
 The saver creates the `checkpoints` and `checkpoint_writes` collections on first use, but not indexes. Without them, queries fall back to sequential scans, which are slow on large collections and may not return a checkpoint written immediately before. Create these indexes once per scope (replace `test` and `langgraph` with your bucket and scope):
@@ -174,11 +234,30 @@ export CB_CLUSTER=couchbase://localhost CB_USERNAME=Administrator CB_PASSWORD=pa
 pytest tests/test_checkpointer.py
 ```
 
-`tests/test_documents.py` covers the document and query layout shared by both savers and runs without a cluster:
+`tests/test_documents.py` covers the document and query layout shared by both savers, and `tests/test_auth.py` covers authentication and collection setup. Both run without a cluster:
 
 ```bash
-pytest tests/test_documents.py
+pytest tests/test_documents.py tests/test_auth.py
 ```
+
+### JWT tests
+
+The JWT tests need Couchbase Server 8.5+ and are not run in CI. `scripts/jwt_harness.py` sets up a local cluster to accept test tokens. It changes cluster-wide JWT settings, so use it only on a local cluster you own:
+
+```bash
+export COUCHBASE_ADMIN_USERNAME=Administrator COUCHBASE_ADMIN_PASSWORD=password
+# Token login needs TLS; tls_verify=none is for a local cluster's self-signed certificate only.
+export CB_CLUSTER='couchbases://localhost?tls_verify=none' CB_BUCKET=test CB_SCOPE=langgraph
+python scripts/jwt_harness.py setup --bucket test
+eval "$(python scripts/jwt_harness.py token --export)"   # sets COUCHBASE_JWT_TOKEN
+python scripts/jwt_harness.py check                      # quick smoke test
+pytest tests/test_jwt.py tests/test_checkpointer.py      # test_checkpointer.py adds its JWT cases
+python scripts/jwt_harness.py teardown                   # restore the cluster's JWT settings
+```
+
+The harness keeps its signing secret in `.jwt-harness/`, which is git-ignored. Don't commit it or the tokens it prints.
+
+If the cluster already has an HS256 issuer whose shared secret you know, reuse it instead of registering a new one: `setup --existing-issuer <issuer name> --secret-file <path>`. The cluster's JWT settings are then left unchanged; `teardown` removes only the test users. You can also run `tests/test_checkpointer.py` with a token from your identity provider in `COUCHBASE_JWT_TOKEN`; `tests/test_jwt.py` needs the harness, because it signs its own tokens.
 
 The end-to-end agent example in `tests/agent_e2e_test.py` additionally requires the `examples` extra and `OPENAI_API_KEY`:
 

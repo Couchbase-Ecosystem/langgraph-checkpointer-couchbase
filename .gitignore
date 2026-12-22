@@ -11,3 +11,6 @@ build/
 *.pyw
 *.pyz
 
+
+# Local JWT test harness state (secrets, tokens)
+.jwt-harness/
