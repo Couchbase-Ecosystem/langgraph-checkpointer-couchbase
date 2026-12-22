@@ -24,7 +24,7 @@ conformance = pytest.importorskip("langgraph.checkpoint.conformance")
 
 from couchbase.auth import PasswordAuthenticator  # noqa: E402
 from couchbase.cluster import Cluster  # noqa: E402
-from couchbase.exceptions import KeyspaceNotFoundException  # noqa: E402
+from couchbase.exceptions import CollectionNotFoundException, KeyspaceNotFoundException  # noqa: E402
 from couchbase.options import ClusterOptions  # noqa: E402
 
 from langgraph.checkpoint.base import BaseCheckpointSaver  # noqa: E402
@@ -81,7 +81,10 @@ def drop_collections(names):
     try:
         manager = cluster.bucket(os.environ["CB_BUCKET"]).collections()
         for name in names:
-            manager.drop_collection(os.environ["CB_SCOPE"], name)
+            try:
+                manager.drop_collection(os.environ["CB_SCOPE"], name)  # drops its indexes too
+            except CollectionNotFoundException:
+                pass  # setup failed before creating it
     finally:
         cluster.close()
 
@@ -90,8 +93,8 @@ def drop_collections(names):
 def fresh_collections():
     tag = uuid.uuid4().hex[:8]
     names = [f"conformance_{tag}_checkpoints", f"conformance_{tag}_writes"]
-    create_collections(names)
     try:
+        create_collections(names)  # inside the try: a failed setup still drops what it created
         yield names
     finally:
         drop_collections(names)

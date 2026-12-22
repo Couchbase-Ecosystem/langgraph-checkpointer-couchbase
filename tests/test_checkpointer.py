@@ -313,6 +313,22 @@ async def test_async_copy_prune_and_delete_for_runs(async_saver):
     assert await saver.aget_tuple(other) is not None
 
 
+@pytest.mark.asyncio
+async def test_async_thread_methods_work_on_a_directly_constructed_saver(async_saver):
+    # Constructed without from_conn_info/from_cluster, so create_collections never ran.
+    direct = AsyncCouchbaseSaver(async_saver.cluster, **target())
+    config, copy = new_thread_config(), new_thread_config()
+    await async_saver.aput(config, make_checkpoint(1), {"step": 1, "run_id": "r"}, {})
+
+    await direct.acopy_thread(config["configurable"]["thread_id"], copy["configurable"]["thread_id"])
+    await direct.aprune([copy["configurable"]["thread_id"]])
+    assert await async_saver.aget_tuple(copy) is not None
+    await direct.adelete_thread(config["configurable"]["thread_id"])
+    await direct.adelete_thread(copy["configurable"]["thread_id"])
+    assert await async_saver.aget_tuple(config) is None
+    assert await async_saver.aget_tuple(copy) is None
+
+
 def test_sync_list_includes_pending_writes(saver):
     config = new_thread_config()
     stored = saver.put(config, make_checkpoint(1), {"step": 1}, {})

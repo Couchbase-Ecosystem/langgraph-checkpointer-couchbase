@@ -345,10 +345,11 @@ class CouchbaseSaver(BaseCheckpointSaver):
             if strategy == "delete":
                 self.delete_thread(thread_id)
                 continue
-            checkpoint_keys, write_keys = documents.keep_latest_deletions(
-                list(self._query(*documents.thread_refs_query(thread_id, self.checkpoints_keyspace))),
-                list(self._query(*documents.thread_refs_query(thread_id, self.checkpoint_writes_keyspace))),
-            )
+            # Writes first: a checkpoint saved between the two reads then counts as the latest
+            # and keeps its writes, instead of losing them.
+            write_refs = list(self._query(*documents.thread_refs_query(thread_id, self.checkpoint_writes_keyspace)))
+            checkpoint_refs = list(self._query(*documents.thread_refs_query(thread_id, self.checkpoints_keyspace)))
+            checkpoint_keys, write_keys = documents.keep_latest_deletions(checkpoint_refs, write_refs)
             self._remove(self.checkpoint_writes_collection, write_keys)
             self._remove(self.checkpoints_collection, checkpoint_keys)
 

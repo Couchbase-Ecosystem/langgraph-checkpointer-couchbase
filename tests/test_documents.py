@@ -406,6 +406,14 @@ def test_checkpoint_document_stores_run_id_as_a_field():
     assert "run_id" not in doc
 
 
+def test_checkpoint_document_falls_back_to_run_id_in_config_metadata():
+    cfg = {**config(), "metadata": {"run_id": "run-from-config"}}
+    _, doc, _ = documents.checkpoint_document(SERDE, cfg, make_checkpoint(1), {"step": 1})
+    assert doc["run_id"] == "run-from-config"
+    _, doc, _ = documents.checkpoint_document(SERDE, cfg, make_checkpoint(1), {"run_id": "run-1"})
+    assert doc["run_id"] == "run-1"  # the checkpoint's own metadata wins
+
+
 def test_run_checkpoints_query_passes_run_ids_as_one_parameter():
     query, params = documents.run_checkpoints_query(["r1", "r2"], KEYSPACE)
     # The leading thread_id predicate lets the recommended index serve the query.
