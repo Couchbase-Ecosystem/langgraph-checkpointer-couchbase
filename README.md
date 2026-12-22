@@ -255,6 +255,13 @@ export CB_CLUSTER=couchbase://localhost CB_USERNAME=Administrator CB_PASSWORD=pa
 pytest tests/test_checkpointer.py
 ```
 
+`tests/test_conformance.py` runs LangGraph's [checkpointer conformance suite](https://pypi.org/project/langgraph-checkpoint-conformance/) against `AsyncCouchbaseSaver`. It creates and drops its own collections, so the user needs to be able to create collections and indexes:
+
+```bash
+pip install "langgraph-checkpoint-conformance==0.0.3"
+pytest tests/test_conformance.py -s   # -s prints the conformance report
+```
+
 `tests/test_documents.py` covers the document and query layout shared by both savers, and `tests/test_auth.py` covers authentication and collection setup. Both run without a cluster:
 
 ```bash

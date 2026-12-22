@@ -59,7 +59,10 @@ jobs:
             uv pip install --system --resolution lowest-direct -e .
             pip install pytest pytest-asyncio hatch
           else
-            pip install -e . pytest pytest-asyncio hatch
+            # The conformance suite needs langgraph-checkpoint 4.4+, above the floor, so only
+            # these jobs install it; tests/test_conformance.py skips itself in the floors job.
+            # Pinned: a new suite release adds tests, so bump it deliberately.
+            pip install -e . pytest pytest-asyncio hatch "langgraph-checkpoint-conformance==0.0.3"
           fi
           pip list | grep -iE '^(couchbase|langgraph|langgraph-checkpoint|langchain-core) '
 
@@ -112,7 +115,7 @@ jobs:
           done
 
       - name: Run Tests
-        run: pytest tests/test_documents.py tests/test_auth.py tests/test_jwt_harness.py tests/test_checkpointer.py tests/test_python_version_guard.py -v
+        run: pytest tests/test_documents.py tests/test_auth.py tests/test_jwt_harness.py tests/test_checkpointer.py tests/test_conformance.py tests/test_python_version_guard.py -v
 
       - name: Hatch build
         run: hatch build
