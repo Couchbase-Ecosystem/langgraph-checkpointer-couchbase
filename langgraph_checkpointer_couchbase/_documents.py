@@ -6,7 +6,8 @@ the SQL++ statements, and turning query rows back into ``CheckpointTuple``
 values. Keeping it in one place stops the two savers from drifting apart, and
 lets the layout be tested without a cluster.
 """
-from typing import Any, Dict, Iterator, List, Optional, Sequence, Tuple
+import logging
+from typing import Any, Dict, Iterable, Iterator, List, Optional, Sequence, Tuple
 
 from langchain_core.runnables import RunnableConfig
 from langgraph.checkpoint.base import (
@@ -19,6 +20,8 @@ from langgraph.checkpoint.serde.base import SerializerProtocol
 
 from .utils import _decode_binary, _encode_binary
 
+logger = logging.getLogger(__name__)
+
 # Serialization type assumed for metadata written before ``metadata_type`` was stored.
 DEFAULT_METADATA_TYPE = "json"
 
@@ -26,19 +29,23 @@ Query = Tuple[str, List[Any]]
 PendingWrite = Tuple[str, str, Any]
 
 
-def _keyspace(bucket_name: str, scope_name: str, collection_name: str) -> str:
+def collection_keyspace(bucket_name: str, scope_name: str, collection_name: str) -> str:
+    """The SQL++ keyspace for a collection, as the query builders below take it."""
     return f"`{bucket_name}`.`{scope_name}`.`{collection_name}`"
 
 
-def get_checkpoint_query(
-    config: RunnableConfig, bucket_name: str, scope_name: str, collection_name: str
-) -> Query:
+def _key(*parts: Any) -> str:
+    """Document key: the parts joined with ``::``."""
+    return "::".join(str(part) for part in parts)
+
+
+def get_checkpoint_query(config: RunnableConfig, keyspace: str) -> Query:
     """Query for the checkpoint named by ``config``, or the thread's latest one."""
     thread_id = config["configurable"]["thread_id"]
     checkpoint_ns = config["configurable"].get("checkpoint_ns", "")
     checkpoint_id = get_checkpoint_id(config)
 
-    query = f"SELECT * FROM {_keyspace(bucket_name, scope_name, collection_name)} WHERE thread_id = $1 AND checkpoint_ns = $2"
+    query = f"SELECT * FROM {keyspace} WHERE thread_id = $1 AND checkpoint_ns = $2"
     params: List[Any] = [thread_id, checkpoint_ns]
     if checkpoint_id:
         query += " AND checkpoint_id = $3"
@@ -47,11 +54,9 @@ def get_checkpoint_query(
     return query, params
 
 
-def pending_writes_query(
-    checkpoint_doc: Dict[str, Any], bucket_name: str, scope_name: str, collection_name: str
-) -> Query:
+def pending_writes_query(checkpoint_doc: Dict[str, Any], keyspace: str) -> Query:
     """Query for the writes stored against a checkpoint document."""
-    query = f"SELECT * FROM {_keyspace(bucket_name, scope_name, collection_name)} WHERE thread_id = $1 AND checkpoint_ns = $2 AND checkpoint_id = $3"
+    query = f"SELECT * FROM {keyspace} WHERE thread_id = $1 AND checkpoint_ns = $2 AND checkpoint_id = $3"
     params = [
         checkpoint_doc["thread_id"],
         checkpoint_doc["checkpoint_ns"],
@@ -62,16 +67,14 @@ def pending_writes_query(
 
 def list_checkpoints_query(
     config: Optional[RunnableConfig],
-    bucket_name: str,
-    scope_name: str,
-    collection_name: str,
+    keyspace: str,
     *,
     filter: Optional[Dict[str, Any]] = None,
     before: Optional[RunnableConfig] = None,
     limit: Optional[int] = None,
 ) -> Query:
     """Query for checkpoints, newest first."""
-    query = f"SELECT * FROM {_keyspace(bucket_name, scope_name, collection_name)} WHERE 1=1"
+    query = f"SELECT * FROM {keyspace} WHERE 1=1"
     params: List[Any] = []
 
     if config is not None:
@@ -123,7 +126,7 @@ def checkpoint_document(
         "checkpoint_ns": checkpoint_ns,
         "checkpoint_id": checkpoint_id,
     }
-    key = f"{thread_id}::{checkpoint_ns}::{checkpoint_id}"
+    key = _key(thread_id, checkpoint_ns, checkpoint_id)
     next_config: RunnableConfig = {
         "configurable": {
             "thread_id": thread_id,
@@ -147,7 +150,7 @@ def write_documents(
 
     for idx, (channel, value) in enumerate(writes):
         type_, serialized_value = serde.dumps_typed(value)
-        key = f"{thread_id}::{checkpoint_ns}::{checkpoint_id}::{task_id}::{idx}"
+        key = _key(thread_id, checkpoint_ns, checkpoint_id, task_id, idx)
         yield key, {
             "thread_id": thread_id,
             "checkpoint_ns": checkpoint_ns,
@@ -169,6 +172,20 @@ def pending_write_from_document(serde: SerializerProtocol, doc: Dict[str, Any]) 
         doc["channel"],
         serde.loads_typed((doc["type"], _decode_binary(doc["value"]))),
     )
+
+
+def pending_writes_from_documents(
+    serde: SerializerProtocol, docs: Iterable[Dict[str, Any]]
+) -> List[PendingWrite]:
+    """Decode the pending-write documents of a checkpoint, skipping any without a ``task_id``."""
+    pending_writes = []
+    for doc in docs:
+        write = pending_write_from_document(serde, doc)
+        if write is None:
+            logger.warning("'task_id' is not present in checkpoint_writes")
+        else:
+            pending_writes.append(write)
+    return pending_writes
 
 
 def checkpoint_tuple_from_document(

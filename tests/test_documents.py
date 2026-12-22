@@ -91,31 +91,46 @@ def test_pending_write_without_task_id_is_skipped():
     assert documents.pending_write_from_document(SERDE, {}) is None
 
 
+def test_pending_writes_from_documents_skips_and_warns_without_task_id(caplog):
+    docs = [doc for _, doc in documents.write_documents(SERDE, config("c1"), [("items", "a"), ("items", "b")], "task-1")]
+    del docs[0]["task_id"]
+
+    with caplog.at_level("WARNING", logger=documents.__name__):
+        pending = documents.pending_writes_from_documents(SERDE, iter(docs))
+
+    assert pending == [("task-1", "items", "b")]
+    assert "'task_id' is not present in checkpoint_writes" in caplog.text
+
+
+def test_collection_keyspace_quotes_each_part():
+    assert documents.collection_keyspace("b", "s", "checkpoints") == KEYSPACE
+
+
 def test_get_checkpoint_query_latest_and_by_id():
-    query, params = documents.get_checkpoint_query(config(), "b", "s", "checkpoints")
+    query, params = documents.get_checkpoint_query(config(), KEYSPACE)
     assert query == f"SELECT * FROM {KEYSPACE} WHERE thread_id = $1 AND checkpoint_ns = $2 ORDER BY checkpoint_id DESC LIMIT 1"
     assert params == ["t1", ""]
 
-    query, params = documents.get_checkpoint_query(config("c1"), "b", "s", "checkpoints")
+    query, params = documents.get_checkpoint_query(config("c1"), KEYSPACE)
     assert query == f"SELECT * FROM {KEYSPACE} WHERE thread_id = $1 AND checkpoint_ns = $2 AND checkpoint_id = $3 ORDER BY checkpoint_id DESC LIMIT 1"
     assert params == ["t1", "", "c1"]
 
 
 def test_get_checkpoint_query_defaults_missing_namespace():
-    _, params = documents.get_checkpoint_query({"configurable": {"thread_id": "t1"}}, "b", "s", "checkpoints")
+    _, params = documents.get_checkpoint_query({"configurable": {"thread_id": "t1"}}, KEYSPACE)
     assert params == ["t1", ""]
 
 
 def test_pending_writes_query_targets_checkpoint():
     doc = {"thread_id": "t1", "checkpoint_ns": "sub", "checkpoint_id": "c1"}
-    query, params = documents.pending_writes_query(doc, "b", "s", "checkpoint_writes")
+    query, params = documents.pending_writes_query(doc, "`b`.`s`.`checkpoint_writes`")
     assert query == "SELECT * FROM `b`.`s`.`checkpoint_writes` WHERE thread_id = $1 AND checkpoint_ns = $2 AND checkpoint_id = $3"
     assert params == ["t1", "sub", "c1"]
 
 
 def test_list_checkpoints_query_numbers_parameters_in_order():
     query, params = documents.list_checkpoints_query(
-        config(), "b", "s", "checkpoints",
+        config(), KEYSPACE,
         filter={"source": "loop"}, before=config("c9"), limit=5,
     )
     assert query == (
@@ -129,18 +144,18 @@ def test_list_checkpoints_query_numbers_parameters_in_order():
 
 
 def test_list_checkpoints_query_without_config():
-    query, params = documents.list_checkpoints_query(None, "b", "s", "checkpoints")
+    query, params = documents.list_checkpoints_query(None, KEYSPACE)
     assert query == f"SELECT * FROM {KEYSPACE} WHERE 1=1 ORDER BY checkpoint_id DESC"
     assert params == []
 
 
 def test_list_checkpoints_query_rejects_non_integer_limit():
     with pytest.raises(ValueError):
-        documents.list_checkpoints_query(None, "b", "s", "checkpoints", limit="1; DROP")
+        documents.list_checkpoints_query(None, KEYSPACE, limit="1; DROP")
 
 
 def test_list_checkpoints_query_truncates_float_limit():
-    query, _ = documents.list_checkpoints_query(None, "b", "s", "checkpoints", limit=2.9)
+    query, _ = documents.list_checkpoints_query(None, KEYSPACE, limit=2.9)
     assert query.endswith(" LIMIT 2")
 
 
