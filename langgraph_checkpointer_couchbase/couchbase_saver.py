@@ -50,6 +50,10 @@ class CouchbaseSaver(BaseCheckpointSaver):
         self.scope = self.bucket.scope(scope_name)
         self.checkpoints_collection_name = checkpoints_collection_name
         self.checkpoint_writes_collection_name = checkpoint_writes_collection_name
+        self.checkpoints_keyspace = documents.collection_keyspace(bucket_name, scope_name, checkpoints_collection_name)
+        self.checkpoint_writes_keyspace = documents.collection_keyspace(
+            bucket_name, scope_name, checkpoint_writes_collection_name
+        )
 
         self.create_collections()
 
@@ -156,22 +160,16 @@ class CouchbaseSaver(BaseCheckpointSaver):
         Returns:
             Optional[CheckpointTuple]: The retrieved checkpoint tuple, or None if no matching checkpoint was found.
         """
-        for row in self._query(*documents.get_checkpoint_query(
-            config, self.bucket_name, self.scope_name, self.checkpoints_collection_name
-        )):
+        for row in self._query(*documents.get_checkpoint_query(config, self.checkpoints_keyspace)):
             doc = row[self.checkpoints_collection_name]
 
-            pending_writes = []
-            for write_row in self._query(*documents.pending_writes_query(
-                doc, self.bucket_name, self.scope_name, self.checkpoint_writes_collection_name
-            )):
-                write = documents.pending_write_from_document(
-                    self.serde, write_row.get(self.checkpoint_writes_collection_name, {})
-                )
-                if write is None:
-                    logger.warning("'task_id' is not present in checkpoint_writes")
-                else:
-                    pending_writes.append(write)
+            pending_writes = documents.pending_writes_from_documents(
+                self.serde,
+                (
+                    write_row.get(self.checkpoint_writes_collection_name, {})
+                    for write_row in self._query(*documents.pending_writes_query(doc, self.checkpoint_writes_keyspace))
+                ),
+            )
 
             return documents.checkpoint_tuple_from_document(self.serde, doc, pending_writes)
 
@@ -200,8 +198,7 @@ class CouchbaseSaver(BaseCheckpointSaver):
             Iterator[CheckpointTuple]: An iterator of checkpoint tuples.
         """
         for row in self._query(*documents.list_checkpoints_query(
-            config, self.bucket_name, self.scope_name, self.checkpoints_collection_name,
-            filter=filter, before=before, limit=limit,
+            config, self.checkpoints_keyspace, filter=filter, before=before, limit=limit,
         )):
             yield documents.checkpoint_tuple_from_document(self.serde, row[self.checkpoints_collection_name])
 
