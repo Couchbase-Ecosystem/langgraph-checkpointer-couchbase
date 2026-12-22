@@ -397,3 +397,55 @@ def test_thread_document_ids_query_covers_every_namespace():
     query, params = documents.thread_document_ids_query("t1", KEYSPACE)
     assert query == f"SELECT RAW META().id FROM {KEYSPACE} WHERE thread_id = $1"
     assert params == ["t1"]
+
+
+def test_checkpoint_document_stores_run_id_as_a_field():
+    _, doc, _ = documents.checkpoint_document(SERDE, config(), make_checkpoint(1), {"run_id": "run-1", "step": 1})
+    assert doc["run_id"] == "run-1"
+    _, doc, _ = documents.checkpoint_document(SERDE, config(), make_checkpoint(1), {"step": 1})
+    assert "run_id" not in doc
+
+
+def test_run_checkpoints_query_passes_run_ids_as_one_parameter():
+    query, params = documents.run_checkpoints_query(["r1", "r2"], KEYSPACE)
+    # The leading thread_id predicate lets the recommended index serve the query.
+    assert "d.thread_id IS NOT MISSING AND d.run_id IN $1" in query
+    assert "r1" not in query and params == [["r1", "r2"]]
+
+
+def ref(id_, ns, checkpoint_id):
+    return {"id": id_, "checkpoint_ns": ns, "checkpoint_id": checkpoint_id}
+
+
+def test_keep_latest_deletions_keeps_latest_checkpoint_per_namespace_and_its_writes():
+    checkpoints = [ref("root-1", "", "1ef1"), ref("root-3", "", "1ef3"), ref("root-2", "", "1ef2"),
+                   ref("child-1", "child", "1ef1"), ref("child-4", "child", "1ef4")]
+    writes = [ref("w-root-3", "", "1ef3"), ref("w-root-2", "", "1ef2"),
+              ref("w-child-4", "child", "1ef4"), ref("w-child-1", "child", "1ef1")]
+    checkpoint_keys, write_keys = documents.keep_latest_deletions(checkpoints, writes)
+    assert sorted(checkpoint_keys) == ["child-1", "root-1", "root-2"]
+    assert sorted(write_keys) == ["w-child-1", "w-root-2"]
+
+
+def test_keep_latest_deletions_drops_writes_of_missing_checkpoints():
+    assert documents.keep_latest_deletions([], [ref("orphan", "", "1ef1")]) == ([], ["orphan"])
+
+
+def test_copied_documents_move_to_the_target_thread_and_keep_ids():
+    key, doc, _ = documents.checkpoint_document(SERDE, config("c1", ns="ns"), make_checkpoint(2), {"step": 2})
+    (write_key, write), = documents.write_documents(SERDE, {"configurable": {"thread_id": "t1", "checkpoint_ns": "ns", "checkpoint_id": doc["checkpoint_id"]}}, [("ch", 1)], "task-1")
+
+    copy_key, copy = documents.copied_checkpoint_document(doc, "t2")
+    assert copy_key == key.replace("t1::", "t2::", 1)
+    assert copy == {**doc, "thread_id": "t2"} and copy["parent_checkpoint_id"] == "c1"
+    write_copy_key, write_copy = documents.copied_write_document(write, "t2")
+    assert write_copy_key == write_key.replace("t1::", "t2::", 1)
+    assert write_copy == {**write, "thread_id": "t2"}
+    assert doc["thread_id"] == "t1"  # the source document is not modified
+
+
+@pytest.mark.parametrize("bad", ["t1", "abc"])
+def test_thread_ids_argument_refuses_a_bare_string(bad):
+    with pytest.raises(TypeError):
+        documents.thread_ids_argument(bad, "thread_ids")
+    assert documents.thread_ids_argument([1, "t2"], "thread_ids") == ["1", "t2"]

@@ -143,16 +143,22 @@ async with AsyncCouchbaseSaver.from_cluster(
 await cluster.close()
 ```
 
-### Deleting a Thread
+### Managing Threads
 
-To delete a conversation, remove every checkpoint and pending write of its thread, in all namespaces:
+Both savers can delete, copy and prune threads. Each method covers every namespace of a thread. The async saver's versions have an `a` prefix (`adelete_thread`, `acopy_thread`, `aprune`, `adelete_for_runs`).
 
 ```python
-checkpointer.delete_thread("1")          # CouchbaseSaver
-await checkpointer.adelete_thread("2")   # AsyncCouchbaseSaver
+checkpointer.delete_thread("1")                          # delete a conversation
+checkpointer.copy_thread("1", "1-fork")                  # fork it: full history, ids and parents kept
+checkpointer.prune(["1"], strategy="keep_latest")        # keep only the latest checkpoint per namespace
+checkpointer.prune(["1"], strategy="delete")             # same as delete_thread
+checkpointer.delete_for_runs(["run-id"])                 # delete the checkpoints a run wrote
 ```
 
-It needs no extra roles: the saver finds the documents with SQL++ (`query_select`) and removes them by key (`data_writer`). Deleting a thread that doesn't exist does nothing.
+None of them needs an extra role: the saver finds documents with SQL++ (`query_select`) and writes or removes them by key (`data_writer`). Deleting, copying or pruning a thread that doesn't exist does nothing.
+
+- `prune(strategy="keep_latest")` keeps each namespace's latest checkpoint and its pending writes. The kept checkpoint's `parent_config` then names a deleted checkpoint. Don't prune graphs that use LangGraph's beta `DeltaChannel`, which rebuilds values from older checkpoints. If a prune is interrupted, run it again to finish.
+- `delete_for_runs` finds a run's checkpoints by the `run_id` in their metadata, which LangGraph's server sets (otherwise, pass it in `config["metadata"]`). It works for checkpoints written by 2.2.0 and later, which store `run_id` as a field. Older checkpoints are not found. The lookup scans the recommended thread index, so it needs no other index, but it reads the whole index: use it for occasional clean-up, not on every step.
 
 ## JWT Authentication
 

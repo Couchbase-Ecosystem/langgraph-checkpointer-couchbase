@@ -309,12 +309,66 @@ class AsyncCouchbaseSaver(BaseCheckpointSaver):
             (self.checkpoints_keyspace, self.checkpoints_collection),
             (self.checkpoint_writes_keyspace, self.checkpoint_writes_collection),
         ):
-            keys = [key async for key in self._query(*documents.thread_document_ids_query(thread_id, keyspace))]
-            for key in keys:
-                try:
-                    await collection.remove(key, RemoveOptions(timeout=DEFAULT_TIMEOUT))
-                except DocumentNotFoundException:
-                    pass  # already gone, e.g. removed by a concurrent delete
+            await self._remove(collection, await self._all(documents.thread_document_ids_query(thread_id, keyspace)))
+
+    async def adelete_for_runs(self, run_ids: Sequence[str]) -> None:
+        """Delete the checkpoints written by the given runs, with their pending writes.
+
+        See ``CouchbaseSaver.delete_for_runs``.
+        """
+        run_ids = documents.thread_ids_argument(run_ids, "run_ids")
+        if not run_ids:
+            return
+        for ref in await self._all(documents.run_checkpoints_query(run_ids, self.checkpoints_keyspace)):
+            write_keys = await self._all(documents.checkpoint_write_ids_query(
+                ref["thread_id"], ref.get("checkpoint_ns", ""), ref["checkpoint_id"], self.checkpoint_writes_keyspace,
+            ))
+            await self._remove(self.checkpoint_writes_collection, write_keys)
+            await self._remove(self.checkpoints_collection, [ref["id"]])
+
+    async def acopy_thread(self, source_thread_id: str, target_thread_id: str) -> None:
+        """Copy every checkpoint and pending write of a thread to another thread.
+
+        See ``CouchbaseSaver.copy_thread``.
+        """
+        target = str(target_thread_id)
+        for keyspace, collection, copy in (
+            (self.checkpoints_keyspace, self.checkpoints_collection, documents.copied_checkpoint_document),
+            (self.checkpoint_writes_keyspace, self.checkpoint_writes_collection, documents.copied_write_document),
+        ):
+            for row in await self._all(documents.thread_documents_query(source_thread_id, keyspace)):
+                key, doc = copy(row["doc"], target)
+                await collection.upsert(key, doc, UpsertOptions(timeout=DEFAULT_TIMEOUT))
+
+    async def aprune(self, thread_ids: Sequence[str], *, strategy: str = "keep_latest") -> None:
+        """Prune checkpoints of the given threads.
+
+        See ``CouchbaseSaver.prune``.
+        """
+        thread_ids = documents.thread_ids_argument(thread_ids, "thread_ids")
+        if strategy not in documents.PRUNE_STRATEGIES:
+            raise ValueError(f"Unknown prune strategy: {strategy!r}")
+        for thread_id in thread_ids:
+            if strategy == "delete":
+                await self.adelete_thread(thread_id)
+                continue
+            checkpoint_keys, write_keys = documents.keep_latest_deletions(
+                await self._all(documents.thread_refs_query(thread_id, self.checkpoints_keyspace)),
+                await self._all(documents.thread_refs_query(thread_id, self.checkpoint_writes_keyspace)),
+            )
+            await self._remove(self.checkpoint_writes_collection, write_keys)
+            await self._remove(self.checkpoints_collection, checkpoint_keys)
+
+    async def _all(self, query) -> list:
+        return [row async for row in self._query(*query)]
+
+    @staticmethod
+    async def _remove(collection, keys) -> None:
+        for key in keys:
+            try:
+                await collection.remove(key, RemoveOptions(timeout=DEFAULT_TIMEOUT))
+            except DocumentNotFoundException:
+                pass  # already gone, e.g. removed by a concurrent delete
 
     async def aput_writes(
             self,
