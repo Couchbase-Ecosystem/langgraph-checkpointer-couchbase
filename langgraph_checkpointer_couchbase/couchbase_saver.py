@@ -212,18 +212,15 @@ class CouchbaseSaver(BaseCheckpointSaver):
         """
         for row in self._query(*documents.get_checkpoint_query(config, self.checkpoints_keyspace)):
             doc = row[self.checkpoints_collection_name]
-
-            pending_writes = documents.pending_writes_from_documents(
-                self.serde,
-                (
-                    write_row.get(self.checkpoint_writes_collection_name, {})
-                    for write_row in self._query(*documents.pending_writes_query(doc, self.checkpoint_writes_keyspace))
-                ),
-            )
-
-            return documents.checkpoint_tuple_from_document(self.serde, doc, pending_writes)
+            return documents.checkpoint_tuple_from_document(self.serde, doc, self._pending_writes(doc))
 
         return None
+
+    def _pending_writes(self, checkpoint_doc):
+        rows = self._query(*documents.pending_writes_query(checkpoint_doc, self.checkpoint_writes_keyspace))
+        return documents.pending_writes_from_documents(
+            self.serde, (row.get(self.checkpoint_writes_collection_name, {}) for row in rows)
+        )
 
     def list(
             self,
@@ -252,7 +249,7 @@ class CouchbaseSaver(BaseCheckpointSaver):
         ))
         docs = (row[self.checkpoints_collection_name] for row in rows)
         for doc in documents.select_documents(self.serde, docs, filter, limit):
-            yield documents.checkpoint_tuple_from_document(self.serde, doc)
+            yield documents.checkpoint_tuple_from_document(self.serde, doc, self._pending_writes(doc))
 
     def put(
             self,
@@ -284,6 +281,7 @@ class CouchbaseSaver(BaseCheckpointSaver):
             config: RunnableConfig,
             writes: Sequence[Tuple[str, Any]],
             task_id: str,
+            task_path: str = "",
         ) -> None:
         """Store intermediate writes linked to a checkpoint.
 
@@ -293,6 +291,7 @@ class CouchbaseSaver(BaseCheckpointSaver):
             config (RunnableConfig): Configuration of the related checkpoint.
             writes (Sequence[Tuple[str, Any]]): List of writes to store, each as (channel, value) pair.
             task_id (str): Identifier for the task creating the writes.
+            task_path (str): Path of the task creating the writes; orders pending writes.
         """
-        for key, doc in documents.write_documents(self.serde, config, writes, task_id):
+        for key, doc in documents.write_documents(self.serde, config, writes, task_id, task_path):
             self.checkpoint_writes_collection.upsert(key, doc, UpsertOptions(timeout=DEFAULT_TIMEOUT))

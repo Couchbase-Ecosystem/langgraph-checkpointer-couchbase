@@ -15,6 +15,7 @@ from langgraph.checkpoint.base import (
     CheckpointMetadata,
     CheckpointTuple,
     get_checkpoint_id,
+    writes_sort_key,
 )
 from langgraph.checkpoint.serde.base import SerializerProtocol
 
@@ -144,8 +145,13 @@ def write_documents(
     config: RunnableConfig,
     writes: Sequence[Tuple[str, Any]],
     task_id: str,
+    task_path: str = "",
 ) -> Iterator[Tuple[str, Dict[str, Any]]]:
-    """Yield the key and document for each pending write."""
+    """Yield the key and document for each pending write.
+
+    ``task_path`` is stored so pending writes can be returned in LangGraph's
+    ``writes_sort_key`` order. Documents written before it was stored read it as ``""``.
+    """
     thread_id = config["configurable"]["thread_id"]
     checkpoint_ns = config["configurable"]["checkpoint_ns"]
     checkpoint_id = config["configurable"]["checkpoint_id"]
@@ -158,6 +164,7 @@ def write_documents(
             "checkpoint_ns": checkpoint_ns,
             "checkpoint_id": checkpoint_id,
             "task_id": task_id,
+            "task_path": task_path,
             "idx": idx,
             "channel": channel,
             "type": type_,
@@ -179,15 +186,21 @@ def pending_write_from_document(serde: SerializerProtocol, doc: Dict[str, Any]) 
 def pending_writes_from_documents(
     serde: SerializerProtocol, docs: Iterable[Dict[str, Any]]
 ) -> List[PendingWrite]:
-    """Decode the pending-write documents of a checkpoint, skipping any without a ``task_id``."""
-    pending_writes = []
+    """Decode the pending-write documents of a checkpoint, skipping any without a ``task_id``.
+
+    Returned in ``writes_sort_key`` order (task path, task id, index), the order in which
+    LangGraph applies a super-step's writes.
+    """
+    decoded = []
     for doc in docs:
         write = pending_write_from_document(serde, doc)
         if write is None:
             logger.warning("'task_id' is not present in checkpoint_writes")
         else:
-            pending_writes.append(write)
-    return pending_writes
+            sort_key = writes_sort_key(doc.get("task_path") or "", doc["task_id"], doc.get("idx", 0))
+            decoded.append((sort_key, write))
+    decoded.sort(key=lambda item: item[0])
+    return [write for _, write in decoded]
 
 
 def _metadata_from_document(serde: SerializerProtocol, doc: Dict[str, Any]) -> Optional[CheckpointMetadata]:

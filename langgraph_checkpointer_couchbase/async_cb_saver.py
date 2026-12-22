@@ -232,16 +232,14 @@ class AsyncCouchbaseSaver(BaseCheckpointSaver):
         """
         async for row in self._query(*documents.get_checkpoint_query(config, self.checkpoints_keyspace)):
             doc = row[self.checkpoints_collection_name]
-
-            write_docs = [
-                write_row.get(self.checkpoint_writes_collection_name, {})
-                async for write_row in self._query(*documents.pending_writes_query(doc, self.checkpoint_writes_keyspace))
-            ]
-            pending_writes = documents.pending_writes_from_documents(self.serde, write_docs)
-
-            return documents.checkpoint_tuple_from_document(self.serde, doc, pending_writes)
+            return documents.checkpoint_tuple_from_document(self.serde, doc, await self._pending_writes(doc))
 
         return None
+
+    async def _pending_writes(self, checkpoint_doc):
+        rows = self._query(*documents.pending_writes_query(checkpoint_doc, self.checkpoint_writes_keyspace))
+        write_docs = [row.get(self.checkpoint_writes_collection_name, {}) async for row in rows]
+        return documents.pending_writes_from_documents(self.serde, write_docs)
 
     async def alist(
             self,
@@ -270,7 +268,7 @@ class AsyncCouchbaseSaver(BaseCheckpointSaver):
         ))
         docs = (row[self.checkpoints_collection_name] async for row in rows)
         async for doc in documents.aselect_documents(self.serde, docs, filter, limit):
-            yield documents.checkpoint_tuple_from_document(self.serde, doc)
+            yield documents.checkpoint_tuple_from_document(self.serde, doc, await self._pending_writes(doc))
 
     async def aput(
             self,
@@ -306,6 +304,7 @@ class AsyncCouchbaseSaver(BaseCheckpointSaver):
             config: RunnableConfig,
             writes: Sequence[Tuple[str, Any]],
             task_id: str,
+            task_path: str = "",
         ) -> None:
         """Store intermediate writes linked to a checkpoint asynchronously.
 
@@ -315,9 +314,10 @@ class AsyncCouchbaseSaver(BaseCheckpointSaver):
             config (RunnableConfig): Configuration of the related checkpoint.
             writes (Sequence[Tuple[str, Any]]): List of writes to store, each as (channel, value) pair.
             task_id (str): Identifier for the task creating the writes.
+            task_path (str): Path of the task creating the writes; orders pending writes.
         """
         await self.bucket.on_connect()
         collection = self.bucket.scope(self.scope_name).collection(self.checkpoint_writes_collection_name)
 
-        for key, doc in documents.write_documents(self.serde, config, writes, task_id):
+        for key, doc in documents.write_documents(self.serde, config, writes, task_id, task_path):
             await collection.upsert(key, doc, UpsertOptions(timeout=DEFAULT_TIMEOUT))

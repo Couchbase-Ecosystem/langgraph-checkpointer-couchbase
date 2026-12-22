@@ -225,6 +225,16 @@ async def test_async_list_filters_on_metadata(async_saver):
     assert [t.checkpoint["id"] async for t in saver.alist(config, filter={"source": "input"})] == [oldest]
 
 
+def test_sync_list_includes_pending_writes(saver):
+    config = new_thread_config()
+    stored = saver.put(config, make_checkpoint(1), {"step": 1}, {})
+    saver.put_writes(stored, [("items", "b")], "task-b", "~pull, 02")
+    saver.put_writes(stored, [("items", "a")], "task-a", "~pull, 01")
+
+    (listed,) = list(saver.list(config))
+    assert listed.pending_writes == [("task-a", "items", "a"), ("task-b", "items", "b")]
+
+
 def test_sync_reads_checkpoint_without_metadata(saver):
     config = new_thread_config()
     key, doc, checkpoint = checkpoint_document_without_metadata(saver, config)

@@ -220,8 +220,11 @@ def test_checkpoint_document_matches_v2_1_0_layout():
     }
 
 
-def test_write_documents_match_v2_1_0_layout():
-    writes = list(documents.write_documents(SERDE, config("c1", ns="ns"), [("items", "a"), ("count", 2)], "task-1"))
+def test_write_documents_match_v2_1_0_layout_plus_task_path():
+    # The v2.1.0 layout, plus task_path (added after 2.2.0). Keys and the other fields are unchanged.
+    writes = list(documents.write_documents(
+        SERDE, config("c1", ns="ns"), [("items", "a"), ("count", 2)], "task-1", "~pull, 01"
+    ))
 
     expected = []
     for idx, (channel, value) in enumerate([("items", "a"), ("count", 2)]):
@@ -233,6 +236,7 @@ def test_write_documents_match_v2_1_0_layout():
                 "checkpoint_ns": "ns",
                 "checkpoint_id": "c1",
                 "task_id": "task-1",
+                "task_path": "~pull, 01",
                 "idx": idx,
                 "channel": channel,
                 "type": value_type,
@@ -240,6 +244,37 @@ def test_write_documents_match_v2_1_0_layout():
             },
         ))
     assert writes == expected
+
+
+def test_write_documents_default_task_path_is_empty():
+    (_, doc), = documents.write_documents(SERDE, config("c1"), [("ch", 1)], "task-1")
+    assert doc["task_path"] == ""
+
+
+def write_doc(task_id, idx, value, task_path=None):
+    doc = {"task_id": task_id, "idx": idx, "channel": "ch", "type": SERDE.dumps_typed(value)[0],
+           "value": _encode_binary(SERDE.dumps_typed(value)[1])}
+    if task_path is not None:
+        doc["task_path"] = task_path
+    return doc
+
+
+def test_pending_writes_sorted_by_writes_sort_key():
+    # Stored order, task_id order and task_path order all differ: the result follows
+    # LangGraph's writes_sort_key (task_path, task_id, idx).
+    docs = [
+        write_doc("00000000", 0, "b", "~pull, 02"),
+        write_doc("ffffffff", 1, "a2", "~pull, 01"),
+        write_doc("ffffffff", 0, "a1", "~pull, 01"),
+        write_doc("88888888", 0, "input", ""),
+    ]
+    assert [w[2] for w in documents.pending_writes_from_documents(SERDE, docs)] == ["input", "a1", "a2", "b"]
+
+
+def test_pending_writes_without_task_path_sort_as_empty_path():
+    # Documents written before task_path was stored.
+    docs = [write_doc("b-task", 0, "second"), write_doc("a-task", 1, "first-1"), write_doc("a-task", 0, "first-0")]
+    assert [w[2] for w in documents.pending_writes_from_documents(SERDE, docs)] == ["first-0", "first-1", "second"]
 
 
 def test_v2_1_0_documents_decode():
