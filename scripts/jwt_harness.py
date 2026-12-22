@@ -161,6 +161,9 @@ def require_state() -> Dict[str, Any]:
 # --- cluster manager REST API ---
 
 
+NOT_FOUND = object()  # what Admin.request returns for a 404 when called with ok_404=True
+
+
 class Admin:
     """Minimal client for the cluster manager REST API (port 8091)."""
 
@@ -180,7 +183,9 @@ class Admin:
             )
         return cls(os.environ.get("COUCHBASE_MGMT_URL") or "http://localhost:8091", username, password)
 
-    def request(self, method: str, path: str, *, json_body: Any = None, form: Optional[Dict[str, str]] = None):
+    def request(
+        self, method: str, path: str, *, json_body: Any = None, form: Optional[Dict[str, str]] = None, ok_404: bool = False
+    ):
         headers = {"Authorization": self._auth_header}
         data = None
         if json_body is not None:
@@ -194,6 +199,8 @@ class Admin:
             with urllib.request.urlopen(req, timeout=30) as response:
                 body = response.read().decode("utf-8", "replace")
         except urllib.error.HTTPError as error:
+            if ok_404 and error.code == 404:
+                return NOT_FOUND
             detail = error.read().decode("utf-8", "replace").strip()
             raise SystemExit(f"error: {method} {path} -> HTTP {error.code}: {detail}") from None
         try:
@@ -223,8 +230,10 @@ class Admin:
         path = "/settings/rbac/users/external/" + urllib.parse.quote(name)
         self.request("PUT", path, form={"name": name, "roles": ",".join(roles)})
 
-    def delete_external_user(self, name: str) -> None:
-        self.request("DELETE", "/settings/rbac/users/external/" + urllib.parse.quote(name))
+    def delete_external_user(self, name: str) -> bool:
+        """Delete an external user; False if it was already gone (for example a retried teardown)."""
+        path = "/settings/rbac/users/external/" + urllib.parse.quote(name)
+        return self.request("DELETE", path, ok_404=True) is not NOT_FOUND
 
 
 def build_issuer(secret: str) -> Dict[str, Any]:
@@ -256,6 +265,9 @@ def cmd_setup(args: argparse.Namespace) -> int:
     print(f"Couchbase Server {admin.server_version()} at {admin.base_url}")
 
     previous = load_state()
+    if previous and (previous.get("issuer") or {}).get("managed", True) == bool(args.existing_issuer):
+        mode = "--existing-issuer" if not (previous.get("issuer") or {}).get("managed", True) else "managed-issuer"
+        raise SystemExit(f"error: {state_path()} is from a {mode} setup. Run teardown before switching modes.")
     current = admin.get_jwt_settings()
     oauth_bearer_was = previous["oauth_bearer_enabled"] if previous else admin.oauth_bearer_enabled()
     if args.existing_issuer:
@@ -270,18 +282,13 @@ def cmd_setup(args: argparse.Namespace) -> int:
         )
     # Keep the settings from before the first setup, so teardown restores them.
     original = previous["original_settings"] if previous else current
-    enable_oauth_bearer(admin)
-    if previous and previous.get("secret") and (previous.get("issuer") or {}).get("managed", True) and not args.rotate_secret:
+    if previous and previous.get("secret") and not args.rotate_secret:
         secret = previous["secret"]
     else:
         secret = secrets.token_hex(32)
 
-    settings = dict(current)
-    settings["enabled"] = True
-    settings["issuers"] = other_issuers(current) + [build_issuer(secret)]
-    admin.put_jwt_settings(settings)
-    print(f"Registered JWT issuer '{ISSUER_NAME}' (HS256, aud={AUDIENCE}).")
-
+    # Recovery state goes to disk before anything on the cluster changes, so teardown can undo
+    # a setup that fails part way.
     save_state(
         {
             "secret": secret,
@@ -289,9 +296,16 @@ def cmd_setup(args: argparse.Namespace) -> int:
             "bucket": args.bucket,
             "original_settings": original,
             "oauth_bearer_enabled": oauth_bearer_was,
-            "users": create_users(admin, args.bucket),
+            "users": planned_users(),
         }
     )
+    enable_oauth_bearer(admin)
+    settings = dict(current)
+    settings["enabled"] = True
+    settings["issuers"] = other_issuers(current) + [build_issuer(secret)]
+    admin.put_jwt_settings(settings)
+    print(f"Registered JWT issuer '{ISSUER_NAME}' (HS256, aud={AUDIENCE}).")
+    create_users(admin, args.bucket)
     print_next_steps()
     return 0
 
@@ -310,7 +324,7 @@ def setup_existing_issuer(args, admin, current, oauth_bearer_was) -> int:
         raise SystemExit("error: JWT authentication is disabled on the cluster.")
 
     secret = read_secret(args.secret_file)
-    enable_oauth_bearer(admin)
+    # Recovery state goes to disk before anything on the cluster changes (see cmd_setup).
     save_state(
         {
             "secret": secret,
@@ -323,9 +337,11 @@ def setup_existing_issuer(args, admin, current, oauth_bearer_was) -> int:
             },
             "bucket": args.bucket,
             "oauth_bearer_enabled": oauth_bearer_was,
-            "users": create_users(admin, args.bucket),
+            "users": planned_users(),
         }
     )
+    enable_oauth_bearer(admin)
+    create_users(admin, args.bucket)
     print(f"Reusing issuer '{issuer['name']}' (HS256); the cluster's JWT settings were not changed.")
     print_next_steps()
     return 0
@@ -347,6 +363,10 @@ def enable_oauth_bearer(admin: "Admin") -> None:
     if not admin.oauth_bearer_enabled():
         admin.set_oauth_bearer_enabled(True)
         print("Enabled oauthBearerEnabled (needed for SDK KV connections with a JWT).")
+
+
+def planned_users() -> List[str]:
+    return [subject_for(profile) for profile in PROFILES]
 
 
 def create_users(admin: "Admin", bucket: str) -> List[str]:
@@ -491,10 +511,10 @@ def cmd_status(args: argparse.Namespace) -> int:
 def cmd_teardown(args: argparse.Namespace) -> int:
     admin = Admin.from_env()
     state = load_state()
-    users = state["users"] if state else [subject_for(profile) for profile in PROFILES]
+    users = state["users"] if state else planned_users()
     for name in users:
-        admin.delete_external_user(name)
-        print(f"Removed external user '{name}'")
+        removed = admin.delete_external_user(name)
+        print(f"Removed external user '{name}'" if removed else f"External user '{name}' was already gone")
 
     if state and not (state.get("issuer") or {}).get("managed", True):
         # Reused an existing issuer: the cluster's JWT settings were never changed.
@@ -504,7 +524,11 @@ def cmd_teardown(args: argparse.Namespace) -> int:
     original = (state or {}).get("original_settings") or {}
     current = admin.get_jwt_settings()
     remaining = other_issuers(current)
-    if remaining:
+    if len(remaining) == len(current.get("issuers") or []):
+        # The harness issuer isn't registered (setup failed before registering it, or a retried
+        # teardown already removed it): leave the JWT settings alone.
+        print(f"Issuer '{ISSUER_NAME}' is not registered; JWT settings left unchanged.")
+    elif remaining:
         settings = dict(current)
         settings["issuers"] = remaining
         if "enabled" in original:
