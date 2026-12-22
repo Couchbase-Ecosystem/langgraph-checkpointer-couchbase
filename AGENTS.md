@@ -49,7 +49,8 @@ Any PR that changes `dependencies` or `requires-python` in `pyproject.toml`, or 
 
 - Check the current release first (`https://pypi.org/pypi/langgraph-checkpointer-couchbase/json`) and bump from that version. Never reuse a published version.
 - Pick the level with semver:
-  - **Major** (`X.0.0`): the release stops working for some current users, for example raising `requires-python`, moving a dependency floor across a major version, or changing public API in an incompatible way.
+  - **Major** (`X.0.0`): the release stops working for some current users, for example raising `requires-python` past a Python version the Couchbase Python SDK still supports, moving a dependency floor across a major version, or changing public API in an incompatible way.
+  - Dropping a Python version the Couchbase Python SDK no longer supports is not a major change: it goes in whatever release is next. Check the SDK's `requires_python` on PyPI (for example, 3.10 was dropped in 2.2.0 because `couchbase` 4.7+ requires Python 3.11). Still update the import guard in `__init__.py` so older Pythons get a clear error naming the last release that supports them.
   - **Minor** (`x.Y.0`): new backward-compatible features.
   - **Patch** (`x.y.Z`): backward-compatible dependency floor raises and bug fixes.
 - For a major bump, fence the incompatibility so users get a clear error instead of a confusing failure: declare it in `pyproject.toml` (`requires-python`, dependency floors, classifiers) and, where install metadata cannot enforce it, add a runtime check with a message that names the requirement.
