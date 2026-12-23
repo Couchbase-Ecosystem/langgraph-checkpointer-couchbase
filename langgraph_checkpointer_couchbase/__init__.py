@@ -7,8 +7,8 @@ if sys.version_info < (3, 11):
         "langgraph-checkpointer-couchbase<2.2 on Python 3.10 (<2 on Python 3.9 and older)."
     )
 
-from .async_cb_saver import AsyncCouchbaseSaver
 from ._connection import MissingCollectionsError
+from .async_cb_saver import AsyncCouchbaseSaver
 from .couchbase_saver import CouchbaseSaver
 
 __all__ = ["CouchbaseSaver", "AsyncCouchbaseSaver", "MissingCollectionsError"]

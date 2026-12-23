@@ -1,0 +1,5 @@
+# Mechanical reformats, skipped by GitHub blame. Locally:
+#   git config blame.ignoreRevsFile .git-blame-ignore-revs
+
+# style: apply ruff fixes and formatting
+a051687301157dc63fe80f270f8af794f0b142c5

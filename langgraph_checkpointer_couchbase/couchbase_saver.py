@@ -1,16 +1,16 @@
+import logging
+from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from datetime import timedelta
-from typing import Any, Dict, Iterator, Optional, Sequence, Tuple
-import logging
+from typing import Any
 
-from langchain_core.runnables import RunnableConfig
-from couchbase.cluster import Cluster
-from couchbase.bucket import Bucket
 from couchbase.auth import JwtAuthenticator
-from couchbase.options import ClusterOptions, ExistsOptions, QueryOptions, RemoveOptions, UpsertOptions
+from couchbase.bucket import Bucket
+from couchbase.cluster import Cluster
 from couchbase.exceptions import CollectionAlreadyExistsException, CouchbaseException, DocumentNotFoundException
 from couchbase.n1ql import QueryScanConsistency
-
+from couchbase.options import ClusterOptions, ExistsOptions, QueryOptions, RemoveOptions, UpsertOptions
+from langchain_core.runnables import RunnableConfig
 from langgraph.checkpoint.base import (
     BaseCheckpointSaver,
     ChannelVersions,
@@ -27,14 +27,17 @@ logger = logging.getLogger(__name__)
 
 # Default timeout for database operations
 DEFAULT_TIMEOUT = timedelta(seconds=5)
+
+
 class CouchbaseSaver(BaseCheckpointSaver):
     """A checkpoint saver that stores checkpoints in a Couchbase database.
-    
+
     Initliaztion should be done using from_conn_info or from_cluster.
     """
 
     cluster: Cluster
     bucket: Bucket
+
     def __init__(
         self,
         cluster: Cluster,
@@ -64,9 +67,9 @@ class CouchbaseSaver(BaseCheckpointSaver):
         cls,
         *,
         cb_conn_str: str,
-        cb_username: Optional[str] = None,
-        cb_password: Optional[str] = None,
-        cb_jwt_token: Optional[str] = None,
+        cb_username: str | None = None,
+        cb_password: str | None = None,
+        cb_jwt_token: str | None = None,
         bucket_name: str,
         scope_name: str,
         checkpoints_collection_name: str = "checkpoints",
@@ -102,7 +105,9 @@ class CouchbaseSaver(BaseCheckpointSaver):
             cluster = Cluster(cb_conn_str, options)
             cluster.wait_until_ready(DEFAULT_TIMEOUT)
 
-            saver = CouchbaseSaver(cluster, bucket_name, scope_name, checkpoints_collection_name, checkpoint_writes_collection_name)
+            saver = CouchbaseSaver(
+                cluster, bucket_name, scope_name, checkpoints_collection_name, checkpoint_writes_collection_name
+            )
 
             yield saver
         finally:
@@ -112,25 +117,33 @@ class CouchbaseSaver(BaseCheckpointSaver):
     @classmethod
     @contextmanager
     def from_cluster(
-        cls, *, cluster: Cluster, bucket_name: str, scope_name: str, checkpoints_collection_name: str = "checkpoints", checkpoint_writes_collection_name: str = "checkpoint_writes"
+        cls,
+        *,
+        cluster: Cluster,
+        bucket_name: str,
+        scope_name: str,
+        checkpoints_collection_name: str = "checkpoints",
+        checkpoint_writes_collection_name: str = "checkpoint_writes",
     ) -> Iterator["CouchbaseSaver"]:
         """Create a CouchbaseSaver from an existing cluster connection.
-        
+
         This allows reusing an existing cluster connection rather than creating a new one.
-        
+
         Args:
             cluster: An existing Couchbase Cluster connection
             bucket_name: Name of the bucket to use
             scope_name: Name of the scope within the bucket
-            
+
         Yields:
             CouchbaseSaver: An instance of the CouchbaseSaver
-        """        
-        
-        saver = CouchbaseSaver(cluster, bucket_name, scope_name, checkpoints_collection_name, checkpoint_writes_collection_name)
-        
+        """
+
+        saver = CouchbaseSaver(
+            cluster, bucket_name, scope_name, checkpoints_collection_name, checkpoint_writes_collection_name
+        )
+
         yield saver
-    
+
     def create_collections(self):
         """Create the saver's collections if they do not exist.
 
@@ -196,7 +209,7 @@ class CouchbaseSaver(BaseCheckpointSaver):
             ),
         )
 
-    def get_tuple(self, config: RunnableConfig) -> Optional[CheckpointTuple]:
+    def get_tuple(self, config: RunnableConfig) -> CheckpointTuple | None:
         """Get a checkpoint tuple from the database.
 
         This method retrieves a checkpoint tuple from the Couchbase database based on the
@@ -223,13 +236,13 @@ class CouchbaseSaver(BaseCheckpointSaver):
         )
 
     def list(
-            self,
-            config: Optional[RunnableConfig],
-            *,
-            filter: Optional[Dict[str, Any]] = None,
-            before: Optional[RunnableConfig] = None,
-            limit: Optional[int] = None,
-        ) -> Iterator[CheckpointTuple]:
+        self,
+        config: RunnableConfig | None,
+        *,
+        filter: dict[str, Any] | None = None,
+        before: RunnableConfig | None = None,
+        limit: int | None = None,
+    ) -> Iterator[CheckpointTuple]:
         """List checkpoints from the database.
 
         This method retrieves a list of checkpoint tuples from the Couchbase database based
@@ -244,20 +257,26 @@ class CouchbaseSaver(BaseCheckpointSaver):
         Yields:
             Iterator[CheckpointTuple]: An iterator of checkpoint tuples.
         """
-        rows = self._query(*documents.list_checkpoints_query(
-            config, self.checkpoints_keyspace, filter=filter, before=before, limit=limit,
-        ))
+        rows = self._query(
+            *documents.list_checkpoints_query(
+                config,
+                self.checkpoints_keyspace,
+                filter=filter,
+                before=before,
+                limit=limit,
+            )
+        )
         docs = (row[self.checkpoints_collection_name] for row in rows)
         for doc in documents.select_documents(self.serde, docs, filter, limit):
             yield documents.checkpoint_tuple_from_document(self.serde, doc, self._pending_writes(doc))
 
     def put(
-            self,
-            config: RunnableConfig,
-            checkpoint: Checkpoint,
-            metadata: CheckpointMetadata,
-            new_versions: ChannelVersions,
-        ) -> RunnableConfig:
+        self,
+        config: RunnableConfig,
+        checkpoint: Checkpoint,
+        metadata: CheckpointMetadata,
+        new_versions: ChannelVersions,
+    ) -> RunnableConfig:
         """Save a checkpoint to the database.
 
         This method saves a checkpoint to the Couchbase database. The checkpoint is associated
@@ -301,9 +320,16 @@ class CouchbaseSaver(BaseCheckpointSaver):
             return
         refs = list(self._query(*documents.run_checkpoints_query(run_ids, self.checkpoints_keyspace)))
         for ref in refs:
-            write_keys = list(self._query(*documents.checkpoint_write_ids_query(
-                ref["thread_id"], ref.get("checkpoint_ns", ""), ref["checkpoint_id"], self.checkpoint_writes_keyspace,
-            )))
+            write_keys = list(
+                self._query(
+                    *documents.checkpoint_write_ids_query(
+                        ref["thread_id"],
+                        ref.get("checkpoint_ns", ""),
+                        ref["checkpoint_id"],
+                        self.checkpoint_writes_keyspace,
+                    )
+                )
+            )
             self._remove(self.checkpoint_writes_collection, write_keys)
             self._remove(self.checkpoints_collection, [ref["id"]])
 
@@ -362,12 +388,12 @@ class CouchbaseSaver(BaseCheckpointSaver):
                 pass  # already gone, e.g. removed by a concurrent delete
 
     def put_writes(
-            self,
-            config: RunnableConfig,
-            writes: Sequence[Tuple[str, Any]],
-            task_id: str,
-            task_path: str = "",
-        ) -> None:
+        self,
+        config: RunnableConfig,
+        writes: Sequence[tuple[str, Any]],
+        task_id: str,
+        task_path: str = "",
+    ) -> None:
         """Store intermediate writes linked to a checkpoint.
 
         This method saves intermediate writes associated with a checkpoint to the Couchbase database.

@@ -17,6 +17,7 @@ The bucket and scope must already exist; the saver creates its collections.
 Create the indexes listed in the README so reads see checkpoints written
 immediately before.
 """
+
 import itertools
 import operator
 import os

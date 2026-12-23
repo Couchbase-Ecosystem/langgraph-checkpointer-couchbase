@@ -1,16 +1,16 @@
+import logging
+from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager
 from datetime import timedelta
-from typing import Any, AsyncIterator, Dict, Optional, Sequence, Tuple
-import logging
+from typing import Any
 
-from langchain_core.runnables import RunnableConfig
-from acouchbase.cluster import Cluster as ACluster
 from acouchbase.bucket import Bucket as ABucket
+from acouchbase.cluster import Cluster as ACluster
 from couchbase.auth import JwtAuthenticator
-from couchbase.options import ClusterOptions, ExistsOptions, QueryOptions, RemoveOptions, UpsertOptions
 from couchbase.exceptions import CollectionAlreadyExistsException, CouchbaseException, DocumentNotFoundException
 from couchbase.n1ql import QueryScanConsistency
-
+from couchbase.options import ClusterOptions, ExistsOptions, QueryOptions, RemoveOptions, UpsertOptions
+from langchain_core.runnables import RunnableConfig
 from langgraph.checkpoint.base import (
     BaseCheckpointSaver,
     ChannelVersions,
@@ -28,18 +28,20 @@ logger = logging.getLogger(__name__)
 # Default timeout for database operations
 DEFAULT_TIMEOUT = timedelta(seconds=5)
 
+
 class AsyncCouchbaseSaver(BaseCheckpointSaver):
     """A checkpoint saver that stores checkpoints in a Couchbase database."""
 
     cluster: ACluster
     bucket: ABucket
+
     def __init__(
         self,
         cluster: ACluster,
         bucket_name: str,
         scope_name: str,
         checkpoints_collection_name: str = "checkpoints",
-        checkpoint_writes_collection_name: str = "checkpoint_writes"
+        checkpoint_writes_collection_name: str = "checkpoint_writes",
     ) -> None:
         super().__init__()
         self.cluster = cluster
@@ -113,9 +115,9 @@ class AsyncCouchbaseSaver(BaseCheckpointSaver):
         cls,
         *,
         cb_conn_str: str,
-        cb_username: Optional[str] = None,
-        cb_password: Optional[str] = None,
-        cb_jwt_token: Optional[str] = None,
+        cb_username: str | None = None,
+        cb_password: str | None = None,
+        cb_jwt_token: str | None = None,
         bucket_name: str,
         scope_name: str,
         checkpoints_collection_name: str = "checkpoints",
@@ -162,33 +164,38 @@ class AsyncCouchbaseSaver(BaseCheckpointSaver):
             )
 
             await saver.create_collections()
-            
+
             yield saver
         finally:
             if cluster:
                 await cluster.close()
 
-
     @classmethod
     @asynccontextmanager
     async def from_cluster(
-        cls, *, cluster: ACluster, bucket_name: str, scope_name: str, checkpoints_collection_name: str = "checkpoints", checkpoint_writes_collection_name: str = "checkpoint_writes"
+        cls,
+        *,
+        cluster: ACluster,
+        bucket_name: str,
+        scope_name: str,
+        checkpoints_collection_name: str = "checkpoints",
+        checkpoint_writes_collection_name: str = "checkpoint_writes",
     ) -> AsyncIterator["AsyncCouchbaseSaver"]:
         """Create a AsyncCouchbaseSaver from an existing cluster connection.
-        
+
         This allows reusing an existing cluster connection rather than creating a new one.
-        
+
         Args:
             cluster: An existing Couchbase Cluster connection
             bucket_name: Name of the bucket to use
             scope_name: Name of the scope within the bucket
             checkpoints_collection_name: Name of the collection to store checkpoints
             checkpoint_writes_collection_name: Name of the collection to store checkpoint writes
-            
+
         Yields:
             AsyncCouchbaseSaver: An instance of the AsyncCouchbaseSaver
-        """        
-        
+        """
+
         bucket = cluster.bucket(bucket_name)
         await bucket.on_connect()
 
@@ -201,7 +208,7 @@ class AsyncCouchbaseSaver(BaseCheckpointSaver):
         )
 
         await saver.create_collections()
-        
+
         yield saver
 
     def _query(self, statement: str, params: list):
@@ -216,7 +223,7 @@ class AsyncCouchbaseSaver(BaseCheckpointSaver):
             ),
         )
 
-    async def aget_tuple(self, config: RunnableConfig) -> Optional[CheckpointTuple]:
+    async def aget_tuple(self, config: RunnableConfig) -> CheckpointTuple | None:
         """Get a checkpoint tuple from the database asynchronously.
 
         This method retrieves a checkpoint tuple from the Couchbase database based on the
@@ -242,13 +249,13 @@ class AsyncCouchbaseSaver(BaseCheckpointSaver):
         return documents.pending_writes_from_documents(self.serde, write_docs)
 
     async def alist(
-            self,
-            config: Optional[RunnableConfig],
-            *,
-            filter: Optional[Dict[str, Any]] = None,
-            before: Optional[RunnableConfig] = None,
-            limit: Optional[int] = None,
-        ) -> AsyncIterator[CheckpointTuple]:
+        self,
+        config: RunnableConfig | None,
+        *,
+        filter: dict[str, Any] | None = None,
+        before: RunnableConfig | None = None,
+        limit: int | None = None,
+    ) -> AsyncIterator[CheckpointTuple]:
         """List checkpoints from the database asynchronously.
 
         This method retrieves a list of checkpoint tuples from the Couchbase database based
@@ -263,20 +270,26 @@ class AsyncCouchbaseSaver(BaseCheckpointSaver):
         Yields:
             AsyncIterator[CheckpointTuple]: An asynchronous iterator of checkpoint tuples.
         """
-        rows = self._query(*documents.list_checkpoints_query(
-            config, self.checkpoints_keyspace, filter=filter, before=before, limit=limit,
-        ))
+        rows = self._query(
+            *documents.list_checkpoints_query(
+                config,
+                self.checkpoints_keyspace,
+                filter=filter,
+                before=before,
+                limit=limit,
+            )
+        )
         docs = (row[self.checkpoints_collection_name] async for row in rows)
         async for doc in documents.aselect_documents(self.serde, docs, filter, limit):
             yield documents.checkpoint_tuple_from_document(self.serde, doc, await self._pending_writes(doc))
 
     async def aput(
-            self,
-            config: RunnableConfig,
-            checkpoint: Checkpoint,
-            metadata: CheckpointMetadata,
-            new_versions: ChannelVersions,
-        ) -> RunnableConfig:
+        self,
+        config: RunnableConfig,
+        checkpoint: Checkpoint,
+        metadata: CheckpointMetadata,
+        new_versions: ChannelVersions,
+    ) -> RunnableConfig:
         """Save a checkpoint to the database asynchronously.
 
         This method saves a checkpoint to the Couchbase database. The checkpoint is associated
@@ -322,9 +335,14 @@ class AsyncCouchbaseSaver(BaseCheckpointSaver):
             return
         checkpoints, writes = await self._collections()
         for ref in await self._all(documents.run_checkpoints_query(run_ids, self.checkpoints_keyspace)):
-            write_keys = await self._all(documents.checkpoint_write_ids_query(
-                ref["thread_id"], ref.get("checkpoint_ns", ""), ref["checkpoint_id"], self.checkpoint_writes_keyspace,
-            ))
+            write_keys = await self._all(
+                documents.checkpoint_write_ids_query(
+                    ref["thread_id"],
+                    ref.get("checkpoint_ns", ""),
+                    ref["checkpoint_id"],
+                    self.checkpoint_writes_keyspace,
+                )
+            )
             await self._remove(writes, write_keys)
             await self._remove(checkpoints, [ref["id"]])
 
@@ -389,12 +407,12 @@ class AsyncCouchbaseSaver(BaseCheckpointSaver):
                 pass  # already gone, e.g. removed by a concurrent delete
 
     async def aput_writes(
-            self,
-            config: RunnableConfig,
-            writes: Sequence[Tuple[str, Any]],
-            task_id: str,
-            task_path: str = "",
-        ) -> None:
+        self,
+        config: RunnableConfig,
+        writes: Sequence[tuple[str, Any]],
+        task_id: str,
+        task_path: str = "",
+    ) -> None:
         """Store intermediate writes linked to a checkpoint asynchronously.
 
         This method saves intermediate writes associated with a checkpoint to the Couchbase database.

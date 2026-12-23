@@ -1,13 +1,16 @@
 import asyncio
+import os
 from typing import Literal
+
+from dotenv import load_dotenv
+from langchain.agents import create_agent
 from langchain_core.tools import tool
 from langchain_openai import ChatOpenAI
-from langchain.agents import create_agent
-from langgraph_checkpointer_couchbase import CouchbaseSaver, AsyncCouchbaseSaver
-from dotenv import load_dotenv
-import os
+
+from langgraph_checkpointer_couchbase import AsyncCouchbaseSaver, CouchbaseSaver
 
 load_dotenv()
+
 
 @tool
 def get_weather(city: Literal["nyc", "sf"]):
@@ -39,7 +42,7 @@ def syncTest():
         )
         config = {"configurable": {"thread_id": "1"}}
         res = graph.invoke({"messages": [("human", "what's the weather in sf")]}, config)
-        
+
         latest_checkpoint = checkpointer.get(config)
         latest_checkpoint_tuple = checkpointer.get_tuple(config)
         checkpoint_tuples = list(checkpointer.list(config))
@@ -65,9 +68,7 @@ async def asyncTest():
             checkpointer=checkpointer,
         )
         config = {"configurable": {"thread_id": "2"}}
-        res = await graph.ainvoke(
-            {"messages": [("human", "what's the weather in nyc")]}, config
-        )
+        res = await graph.ainvoke({"messages": [("human", "what's the weather in nyc")]}, config)
 
         latest_checkpoint = await checkpointer.aget(config)
         latest_checkpoint_tuple = await checkpointer.aget_tuple(config)
