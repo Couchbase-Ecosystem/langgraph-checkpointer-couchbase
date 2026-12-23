@@ -143,6 +143,23 @@ async with AsyncCouchbaseSaver.from_cluster(
 await cluster.close()
 ```
 
+### Managing Threads
+
+Both savers can delete, copy and prune threads. Each method covers every namespace of a thread. The async saver's versions have an `a` prefix (`adelete_thread`, `acopy_thread`, `aprune`, `adelete_for_runs`).
+
+```python
+checkpointer.delete_thread("1")                          # delete a conversation
+checkpointer.copy_thread("1", "1-fork")                  # fork it: full history, ids and parents kept
+checkpointer.prune(["1"], strategy="keep_latest")        # keep only the latest checkpoint per namespace
+checkpointer.prune(["1"], strategy="delete")             # same as delete_thread
+checkpointer.delete_for_runs(["run-id"])                 # delete the checkpoints a run wrote
+```
+
+None of them needs an extra role: the saver finds documents with SQL++ (`query_select`) and writes or removes them by key (`data_writer`). Deleting, copying or pruning a thread that doesn't exist does nothing.
+
+- `prune(strategy="keep_latest")` keeps each namespace's latest checkpoint and its pending writes. The kept checkpoint's `parent_config` then names a deleted checkpoint. Don't prune graphs that use LangGraph's beta `DeltaChannel`, which rebuilds values from older checkpoints. If a prune is interrupted, run it again to finish.
+- `delete_for_runs` finds a run's checkpoints by the `run_id` in their metadata, which LangGraph's server sets (otherwise, pass it in `config["metadata"]`). It works for checkpoints written by 2.2.0 and later, which store `run_id` as a field. Older checkpoints are not found. The lookup scans the recommended thread index, so it needs no other index, but it reads the whole index: use it for occasional clean-up, not on every step.
+
 ## JWT Authentication
 
 Couchbase Server 8.5 and later accept JSON Web Tokens from an identity provider configured on the cluster. Both savers support them.
@@ -242,6 +259,13 @@ The checkpointer tests run against a live Couchbase cluster and do not need an L
 pip install -e . pytest pytest-asyncio
 export CB_CLUSTER=couchbase://localhost CB_USERNAME=Administrator CB_PASSWORD=password CB_BUCKET=test CB_SCOPE=langgraph
 pytest tests/test_checkpointer.py
+```
+
+`tests/test_conformance.py` runs LangGraph's [checkpointer conformance suite](https://pypi.org/project/langgraph-checkpoint-conformance/) against both savers. It creates and drops its own collections, so the user needs to be able to create collections and indexes:
+
+```bash
+pip install "langgraph-checkpoint-conformance==0.0.3"
+pytest tests/test_conformance.py -s   # -s prints the conformance report
 ```
 
 `tests/test_documents.py` covers the document and query layout shared by both savers, and `tests/test_auth.py` covers authentication and collection setup. Both run without a cluster:

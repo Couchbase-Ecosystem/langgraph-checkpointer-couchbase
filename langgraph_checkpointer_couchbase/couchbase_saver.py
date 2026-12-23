@@ -7,8 +7,8 @@ from langchain_core.runnables import RunnableConfig
 from couchbase.cluster import Cluster
 from couchbase.bucket import Bucket
 from couchbase.auth import JwtAuthenticator
-from couchbase.options import ClusterOptions, ExistsOptions, QueryOptions, UpsertOptions
-from couchbase.exceptions import CollectionAlreadyExistsException, CouchbaseException
+from couchbase.options import ClusterOptions, ExistsOptions, QueryOptions, RemoveOptions, UpsertOptions
+from couchbase.exceptions import CollectionAlreadyExistsException, CouchbaseException, DocumentNotFoundException
 from couchbase.n1ql import QueryScanConsistency
 
 from langgraph.checkpoint.base import (
@@ -212,18 +212,15 @@ class CouchbaseSaver(BaseCheckpointSaver):
         """
         for row in self._query(*documents.get_checkpoint_query(config, self.checkpoints_keyspace)):
             doc = row[self.checkpoints_collection_name]
-
-            pending_writes = documents.pending_writes_from_documents(
-                self.serde,
-                (
-                    write_row.get(self.checkpoint_writes_collection_name, {})
-                    for write_row in self._query(*documents.pending_writes_query(doc, self.checkpoint_writes_keyspace))
-                ),
-            )
-
-            return documents.checkpoint_tuple_from_document(self.serde, doc, pending_writes)
+            return documents.checkpoint_tuple_from_document(self.serde, doc, self._pending_writes(doc))
 
         return None
+
+    def _pending_writes(self, checkpoint_doc):
+        rows = self._query(*documents.pending_writes_query(checkpoint_doc, self.checkpoint_writes_keyspace))
+        return documents.pending_writes_from_documents(
+            self.serde, (row.get(self.checkpoint_writes_collection_name, {}) for row in rows)
+        )
 
     def list(
             self,
@@ -252,7 +249,7 @@ class CouchbaseSaver(BaseCheckpointSaver):
         ))
         docs = (row[self.checkpoints_collection_name] for row in rows)
         for doc in documents.select_documents(self.serde, docs, filter, limit):
-            yield documents.checkpoint_tuple_from_document(self.serde, doc)
+            yield documents.checkpoint_tuple_from_document(self.serde, doc, self._pending_writes(doc))
 
     def put(
             self,
@@ -279,11 +276,97 @@ class CouchbaseSaver(BaseCheckpointSaver):
         self.checkpoints_collection.upsert(key, doc, UpsertOptions(timeout=DEFAULT_TIMEOUT))
         return next_config
 
+    def delete_thread(self, thread_id: str) -> None:
+        """Delete every checkpoint and pending write of a thread, in all namespaces.
+
+        Needs only the roles the saver already uses: ``query_select`` to find the documents and
+        ``data_writer`` to remove them. Deleting a thread that doesn't exist does nothing.
+        """
+        for keyspace, collection in (
+            (self.checkpoints_keyspace, self.checkpoints_collection),
+            (self.checkpoint_writes_keyspace, self.checkpoint_writes_collection),
+        ):
+            self._remove(collection, list(self._query(*documents.thread_document_ids_query(thread_id, keyspace))))
+
+    def delete_for_runs(self, run_ids: Sequence[str]) -> None:
+        """Delete the checkpoints written by the given runs, with their pending writes.
+
+        A checkpoint belongs to a run when its metadata has that ``run_id`` (LangGraph's server
+        sets it; otherwise pass it in ``config["metadata"]``). Checkpoints written before 2.2.0
+        don't record ``run_id`` in a form the query can see, so they are not deleted. The lookup
+        scans the recommended thread index; no other index is needed.
+        """
+        run_ids = documents.thread_ids_argument(run_ids, "run_ids")
+        if not run_ids:
+            return
+        refs = list(self._query(*documents.run_checkpoints_query(run_ids, self.checkpoints_keyspace)))
+        for ref in refs:
+            write_keys = list(self._query(*documents.checkpoint_write_ids_query(
+                ref["thread_id"], ref.get("checkpoint_ns", ""), ref["checkpoint_id"], self.checkpoint_writes_keyspace,
+            )))
+            self._remove(self.checkpoint_writes_collection, write_keys)
+            self._remove(self.checkpoints_collection, [ref["id"]])
+
+    def copy_thread(self, source_thread_id: str, target_thread_id: str) -> None:
+        """Copy every checkpoint and pending write of a thread, in all namespaces, to another thread.
+
+        Checkpoint ids and parent links are kept, so the copy has the source's full history.
+        Documents the target thread already has with the same ids are overwritten. Copying a
+        thread that doesn't exist does nothing.
+        """
+        target = str(target_thread_id)
+        for keyspace, collection, copy in (
+            (self.checkpoints_keyspace, self.checkpoints_collection, documents.copied_checkpoint_document),
+            (self.checkpoint_writes_keyspace, self.checkpoint_writes_collection, documents.copied_write_document),
+        ):
+            rows = list(self._query(*documents.thread_documents_query(source_thread_id, keyspace)))
+            for row in rows:
+                key, doc = copy(row["doc"], target)
+                collection.upsert(key, doc, UpsertOptions(timeout=DEFAULT_TIMEOUT))
+
+    def prune(self, thread_ids: Sequence[str], *, strategy: str = "keep_latest") -> None:
+        """Prune checkpoints of the given threads.
+
+        ``"keep_latest"`` keeps the latest checkpoint of each namespace (the one ``get_tuple``
+        loads) with its pending writes, and deletes the rest. A kept checkpoint's
+        ``parent_config`` then names a deleted checkpoint. ``"delete"`` deletes the threads, as
+        ``delete_thread`` does. Not safe for graphs that use LangGraph's beta ``DeltaChannel``,
+        which rebuilds values from older checkpoints. Interrupted, a prune leaves the thread
+        partly pruned; running it again finishes it.
+
+        Raises:
+            TypeError: If ``thread_ids`` is a single string.
+            ValueError: If ``strategy`` is unknown.
+        """
+        thread_ids = documents.thread_ids_argument(thread_ids, "thread_ids")
+        if strategy not in documents.PRUNE_STRATEGIES:
+            raise ValueError(f"Unknown prune strategy: {strategy!r}")
+        for thread_id in thread_ids:
+            if strategy == "delete":
+                self.delete_thread(thread_id)
+                continue
+            # Writes first: a checkpoint saved between the two reads then counts as the latest
+            # and keeps its writes, instead of losing them.
+            write_refs = list(self._query(*documents.thread_refs_query(thread_id, self.checkpoint_writes_keyspace)))
+            checkpoint_refs = list(self._query(*documents.thread_refs_query(thread_id, self.checkpoints_keyspace)))
+            checkpoint_keys, write_keys = documents.keep_latest_deletions(checkpoint_refs, write_refs)
+            self._remove(self.checkpoint_writes_collection, write_keys)
+            self._remove(self.checkpoints_collection, checkpoint_keys)
+
+    @staticmethod
+    def _remove(collection, keys) -> None:
+        for key in keys:
+            try:
+                collection.remove(key, RemoveOptions(timeout=DEFAULT_TIMEOUT))
+            except DocumentNotFoundException:
+                pass  # already gone, e.g. removed by a concurrent delete
+
     def put_writes(
             self,
             config: RunnableConfig,
             writes: Sequence[Tuple[str, Any]],
             task_id: str,
+            task_path: str = "",
         ) -> None:
         """Store intermediate writes linked to a checkpoint.
 
@@ -293,6 +376,7 @@ class CouchbaseSaver(BaseCheckpointSaver):
             config (RunnableConfig): Configuration of the related checkpoint.
             writes (Sequence[Tuple[str, Any]]): List of writes to store, each as (channel, value) pair.
             task_id (str): Identifier for the task creating the writes.
+            task_path (str): Path of the task creating the writes; orders pending writes.
         """
-        for key, doc in documents.write_documents(self.serde, config, writes, task_id):
+        for key, doc in documents.write_documents(self.serde, config, writes, task_id, task_path):
             self.checkpoint_writes_collection.upsert(key, doc, UpsertOptions(timeout=DEFAULT_TIMEOUT))

@@ -15,6 +15,7 @@ from langgraph.checkpoint.base import (
     CheckpointMetadata,
     CheckpointTuple,
     get_checkpoint_id,
+    writes_sort_key,
 )
 from langgraph.checkpoint.serde.base import SerializerProtocol
 
@@ -63,6 +64,96 @@ def pending_writes_query(checkpoint_doc: Dict[str, Any], keyspace: str) -> Query
         checkpoint_doc["checkpoint_id"] or "",
     ]
     return query, params
+
+
+def thread_document_ids_query(thread_id: str, keyspace: str) -> Query:
+    """Query for the keys of every document of a thread, in all namespaces.
+
+    ``delete_thread`` removes them with KV operations, which need only ``data_writer``;
+    a SQL++ ``DELETE`` would need ``query_delete`` too.
+    """
+    return f"SELECT RAW META().id FROM {keyspace} WHERE thread_id = $1", [str(thread_id)]
+
+
+PRUNE_STRATEGIES = ("keep_latest", "delete")
+
+
+def thread_ids_argument(thread_ids: Sequence[str], name: str) -> List[str]:
+    """``thread_ids``/``run_ids`` as strings; a bare string is refused, as LangGraph's savers do."""
+    if isinstance(thread_ids, str):
+        raise TypeError(f"{name} must be a sequence of IDs, not a str")
+    return [str(thread_id) for thread_id in thread_ids]
+
+
+def thread_documents_query(thread_id: str, keyspace: str) -> Query:
+    """Query for every document of a thread with its key, as rows ``{"id": ..., "doc": {...}}``."""
+    return f"SELECT META(d).id AS id, d AS doc FROM {keyspace} AS d WHERE d.thread_id = $1", [str(thread_id)]
+
+
+def thread_refs_query(thread_id: str, keyspace: str) -> Query:
+    """Query for the key, namespace and checkpoint id of every document of a thread (no payloads)."""
+    return (
+        f"SELECT META(d).id AS id, d.checkpoint_ns, d.checkpoint_id FROM {keyspace} AS d WHERE d.thread_id = $1",
+        [str(thread_id)],
+    )
+
+
+def run_checkpoints_query(run_ids: Sequence[str], keyspace: str) -> Query:
+    """Query for the checkpoints written by the given runs.
+
+    ``thread_id IS NOT MISSING`` lets the recommended thread index serve the query, so no extra
+    index is needed; it scans that index. Checkpoints written before ``run_id`` was stored as a
+    field (before 2.2.0) are not found.
+    """
+    return (
+        f"SELECT META(d).id AS id, d.thread_id, d.checkpoint_ns, d.checkpoint_id FROM {keyspace} AS d"
+        " WHERE d.thread_id IS NOT MISSING AND d.run_id IN $1",
+        [list(run_ids)],
+    )
+
+
+def checkpoint_write_ids_query(thread_id: str, checkpoint_ns: str, checkpoint_id: str, keyspace: str) -> Query:
+    """Query for the keys of the pending writes of one checkpoint."""
+    return (
+        f"SELECT RAW META().id FROM {keyspace} WHERE thread_id = $1 AND checkpoint_ns = $2 AND checkpoint_id = $3",
+        [thread_id, checkpoint_ns, checkpoint_id],
+    )
+
+
+def keep_latest_deletions(
+    checkpoint_refs: Iterable[Dict[str, Any]], write_refs: Iterable[Dict[str, Any]]
+) -> Tuple[List[str], List[str]]:
+    """Checkpoint keys and write keys ``prune(strategy="keep_latest")`` deletes from one thread.
+
+    Keeps the latest checkpoint of each namespace (the one ``get_tuple`` loads: checkpoint ids
+    sort by time) and its pending writes; everything else of the thread goes. ``checkpoint_refs``
+    and ``write_refs`` are rows of ``thread_refs_query``.
+    """
+    checkpoint_refs = list(checkpoint_refs)
+    latest: Dict[str, str] = {}
+    for ref in checkpoint_refs:
+        ns = ref.get("checkpoint_ns", "")
+        if ns not in latest or ref["checkpoint_id"] > latest[ns]:
+            latest[ns] = ref["checkpoint_id"]
+    kept = set(latest.items())
+
+    def doomed(refs):
+        return [ref["id"] for ref in refs if (ref.get("checkpoint_ns", ""), ref.get("checkpoint_id")) not in kept]
+
+    return doomed(checkpoint_refs), doomed(write_refs)
+
+
+def copied_checkpoint_document(doc: Dict[str, Any], target_thread_id: str) -> Tuple[str, Dict[str, Any]]:
+    """The key and document of a checkpoint copied to another thread (ids and parents unchanged)."""
+    copy = {**doc, "thread_id": target_thread_id}
+    return _key(target_thread_id, copy["checkpoint_ns"], copy["checkpoint_id"]), copy
+
+
+def copied_write_document(doc: Dict[str, Any], target_thread_id: str) -> Tuple[str, Dict[str, Any]]:
+    """The key and document of a pending write copied to another thread."""
+    copy = {**doc, "thread_id": target_thread_id}
+    key = _key(target_thread_id, copy["checkpoint_ns"], copy["checkpoint_id"], copy.get("task_id"), copy.get("idx", 0))
+    return key, copy
 
 
 def list_checkpoints_query(
@@ -128,6 +219,15 @@ def checkpoint_document(
         "checkpoint_ns": checkpoint_ns,
         "checkpoint_id": checkpoint_id,
     }
+    # A graph run merges config["metadata"] into the checkpoint metadata; a direct put() may not.
+    # Key presence, not truthiness: a run_id the checkpoint's own metadata sets always wins.
+    own_metadata = metadata or {}
+    run_id = (
+        own_metadata["run_id"] if "run_id" in own_metadata else (config.get("metadata") or {}).get("run_id")
+    )
+    if run_id is not None:
+        # Metadata is stored encoded; delete_for_runs needs run_id where SQL++ can see it.
+        doc["run_id"] = str(run_id)
     key = _key(thread_id, checkpoint_ns, checkpoint_id)
     next_config: RunnableConfig = {
         "configurable": {
@@ -144,8 +244,13 @@ def write_documents(
     config: RunnableConfig,
     writes: Sequence[Tuple[str, Any]],
     task_id: str,
+    task_path: str = "",
 ) -> Iterator[Tuple[str, Dict[str, Any]]]:
-    """Yield the key and document for each pending write."""
+    """Yield the key and document for each pending write.
+
+    ``task_path`` is stored so pending writes can be returned in LangGraph's
+    ``writes_sort_key`` order. Documents written before it was stored read it as ``""``.
+    """
     thread_id = config["configurable"]["thread_id"]
     checkpoint_ns = config["configurable"]["checkpoint_ns"]
     checkpoint_id = config["configurable"]["checkpoint_id"]
@@ -158,6 +263,7 @@ def write_documents(
             "checkpoint_ns": checkpoint_ns,
             "checkpoint_id": checkpoint_id,
             "task_id": task_id,
+            "task_path": task_path,
             "idx": idx,
             "channel": channel,
             "type": type_,
@@ -179,15 +285,21 @@ def pending_write_from_document(serde: SerializerProtocol, doc: Dict[str, Any]) 
 def pending_writes_from_documents(
     serde: SerializerProtocol, docs: Iterable[Dict[str, Any]]
 ) -> List[PendingWrite]:
-    """Decode the pending-write documents of a checkpoint, skipping any without a ``task_id``."""
-    pending_writes = []
+    """Decode the pending-write documents of a checkpoint, skipping any without a ``task_id``.
+
+    Returned in ``writes_sort_key`` order (task path, task id, index), the order in which
+    LangGraph applies a super-step's writes.
+    """
+    decoded = []
     for doc in docs:
         write = pending_write_from_document(serde, doc)
         if write is None:
             logger.warning("'task_id' is not present in checkpoint_writes")
         else:
-            pending_writes.append(write)
-    return pending_writes
+            sort_key = writes_sort_key(doc.get("task_path") or "", doc["task_id"], doc.get("idx", 0))
+            decoded.append((sort_key, write))
+    decoded.sort(key=lambda item: item[0])
+    return [write for _, write in decoded]
 
 
 def _metadata_from_document(serde: SerializerProtocol, doc: Dict[str, Any]) -> Optional[CheckpointMetadata]:
