@@ -220,7 +220,11 @@ def checkpoint_document(
         "checkpoint_id": checkpoint_id,
     }
     # A graph run merges config["metadata"] into the checkpoint metadata; a direct put() may not.
-    run_id = (metadata or {}).get("run_id") or (config.get("metadata") or {}).get("run_id")
+    # Key presence, not truthiness: a run_id the checkpoint's own metadata sets always wins.
+    own_metadata = metadata or {}
+    run_id = (
+        own_metadata["run_id"] if "run_id" in own_metadata else (config.get("metadata") or {}).get("run_id")
+    )
     if run_id is not None:
         # Metadata is stored encoded; delete_for_runs needs run_id where SQL++ can see it.
         doc["run_id"] = str(run_id)
