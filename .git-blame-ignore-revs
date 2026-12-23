@@ -1,5 +1,5 @@
 # Mechanical reformats, skipped by GitHub blame. Locally:
 #   git config blame.ignoreRevsFile .git-blame-ignore-revs
 
-# style: apply ruff fixes and formatting
-a051687301157dc63fe80f270f8af794f0b142c5
+# chore: add ruff and mypy checks to CI (#25), squash-merged with the reformat
+23f6bcd1c1786bdc2648eb860fd8212e2588fad4
