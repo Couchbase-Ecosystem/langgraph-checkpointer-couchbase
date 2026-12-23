@@ -28,7 +28,7 @@ pip install "langgraph-checkpointer-couchbase[examples]"
 
 - Python 3.11+
 - Couchbase Server (7.0+ recommended; 8.5+ for [JWT authentication](#jwt-authentication))
-- Couchbase Python SDK 4.6.4+ (below 5)
+- Couchbase Python SDK 4.7.0+ (below 5)
 - LangGraph 1.2.15+, with `langgraph-checkpoint` 4.3+ (below 5)
 
 ## Prerequisites
