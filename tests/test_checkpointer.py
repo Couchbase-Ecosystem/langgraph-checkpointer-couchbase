@@ -225,6 +225,120 @@ async def test_async_list_filters_on_metadata(async_saver):
     assert [t.checkpoint["id"] async for t in saver.alist(config, filter={"source": "input"})] == [oldest]
 
 
+def test_sync_delete_thread_removes_every_namespace_and_keeps_other_threads(saver):
+    config = new_thread_config()
+    child = {"configurable": {**config["configurable"], "checkpoint_ns": "child"}}
+    other = new_thread_config()
+    stored = saver.put(config, make_checkpoint(1), {"step": 1}, {})
+    saver.put_writes(stored, [("items", "a")], "task-1")
+    saver.put(child, make_checkpoint(1), {"step": 1}, {})
+    saver.put(other, make_checkpoint(1), {"step": 1}, {})
+
+    saver.delete_thread(config["configurable"]["thread_id"])
+
+    assert saver.get_tuple(config) is None
+    assert saver.get_tuple(child) is None
+    assert list(saver.list(config)) == []
+    assert saver.get_tuple(other) is not None
+    saver.delete_thread(config["configurable"]["thread_id"])  # deleting again is a no-op
+
+
+@pytest.mark.asyncio
+async def test_async_delete_thread_removes_checkpoints_and_writes(async_saver):
+    saver = async_saver
+    config = new_thread_config()
+    other = new_thread_config()
+    stored = await saver.aput(config, make_checkpoint(1), {"step": 1}, {})
+    await saver.aput_writes(stored, [("items", "a")], "task-1")
+    await saver.aput(other, make_checkpoint(1), {"step": 1}, {})
+
+    await saver.adelete_thread(config["configurable"]["thread_id"])
+
+    assert await saver.aget_tuple(config) is None
+    assert await saver.aget_tuple(other) is not None
+
+
+def put_history(put, config, run_id, steps=3):
+    """Store `steps` checkpoints for `run_id` on a thread; return the stored configs, oldest first."""
+    stored, current = [], config
+    for step in range(steps):
+        current = put(current, make_checkpoint(step), {"step": step, "run_id": run_id}, {})
+        stored.append(current)
+    return stored
+
+
+def test_sync_copy_prune_and_delete_for_runs(saver):
+    source, target = new_thread_config(), new_thread_config()
+    run = f"run-{uuid.uuid4()}"
+    stored = put_history(saver.put, source, run)
+    saver.put_writes(stored[-1], [("items", "a")], "task-1")
+
+    saver.copy_thread(source["configurable"]["thread_id"], target["configurable"]["thread_id"])
+    copied = list(saver.list(target))
+    assert [t.checkpoint["id"] for t in copied] == [t.checkpoint["id"] for t in saver.list(source)]
+    assert copied[0].pending_writes == [("task-1", "items", "a")]
+
+    saver.prune([target["configurable"]["thread_id"]])
+    (kept,) = list(saver.list(target))
+    assert kept.checkpoint["id"] == copied[0].checkpoint["id"]
+    assert kept.pending_writes == [("task-1", "items", "a")]
+
+    # Both threads hold checkpoints of the run: the original and the copy.
+    saver.delete_for_runs([run])
+    assert saver.get_tuple(source) is None
+    assert saver.get_tuple(target) is None
+
+
+@pytest.mark.asyncio
+async def test_async_copy_prune_and_delete_for_runs(async_saver):
+    saver = async_saver
+    source, target, other = new_thread_config(), new_thread_config(), new_thread_config()
+    run = f"run-{uuid.uuid4()}"
+    stored, current = [], source
+    for step in range(3):
+        current = await saver.aput(current, make_checkpoint(step), {"step": step, "run_id": run}, {})
+        stored.append(current)
+    await saver.aput(other, make_checkpoint(0), {"step": 0, "run_id": f"other-{uuid.uuid4()}"}, {})
+
+    await saver.acopy_thread(source["configurable"]["thread_id"], target["configurable"]["thread_id"])
+    assert len([t async for t in saver.alist(target)]) == 3
+
+    await saver.aprune([target["configurable"]["thread_id"]], strategy="keep_latest")
+    assert [t.checkpoint["id"] async for t in saver.alist(target)] == [
+        (await saver.aget_tuple(source)).checkpoint["id"]
+    ]
+
+    await saver.adelete_for_runs([run])
+    assert await saver.aget_tuple(source) is None
+    assert await saver.aget_tuple(other) is not None
+
+
+@pytest.mark.asyncio
+async def test_async_thread_methods_work_on_a_directly_constructed_saver(async_saver):
+    # Constructed without from_conn_info/from_cluster, so create_collections never ran.
+    direct = AsyncCouchbaseSaver(async_saver.cluster, **target())
+    config, copy = new_thread_config(), new_thread_config()
+    await async_saver.aput(config, make_checkpoint(1), {"step": 1, "run_id": "r"}, {})
+
+    await direct.acopy_thread(config["configurable"]["thread_id"], copy["configurable"]["thread_id"])
+    await direct.aprune([copy["configurable"]["thread_id"]])
+    assert await async_saver.aget_tuple(copy) is not None
+    await direct.adelete_thread(config["configurable"]["thread_id"])
+    await direct.adelete_thread(copy["configurable"]["thread_id"])
+    assert await async_saver.aget_tuple(config) is None
+    assert await async_saver.aget_tuple(copy) is None
+
+
+def test_sync_list_includes_pending_writes(saver):
+    config = new_thread_config()
+    stored = saver.put(config, make_checkpoint(1), {"step": 1}, {})
+    saver.put_writes(stored, [("items", "b")], "task-b", "~pull, 02")
+    saver.put_writes(stored, [("items", "a")], "task-a", "~pull, 01")
+
+    (listed,) = list(saver.list(config))
+    assert listed.pending_writes == [("task-a", "items", "a"), ("task-b", "items", "b")]
+
+
 def test_sync_reads_checkpoint_without_metadata(saver):
     config = new_thread_config()
     key, doc, checkpoint = checkpoint_document_without_metadata(saver, config)

@@ -7,8 +7,8 @@ from langchain_core.runnables import RunnableConfig
 from acouchbase.cluster import Cluster as ACluster
 from acouchbase.bucket import Bucket as ABucket
 from couchbase.auth import JwtAuthenticator
-from couchbase.options import ClusterOptions, ExistsOptions, QueryOptions, UpsertOptions
-from couchbase.exceptions import CollectionAlreadyExistsException, CouchbaseException
+from couchbase.options import ClusterOptions, ExistsOptions, QueryOptions, RemoveOptions, UpsertOptions
+from couchbase.exceptions import CollectionAlreadyExistsException, CouchbaseException, DocumentNotFoundException
 from couchbase.n1ql import QueryScanConsistency
 
 from langgraph.checkpoint.base import (
@@ -232,16 +232,14 @@ class AsyncCouchbaseSaver(BaseCheckpointSaver):
         """
         async for row in self._query(*documents.get_checkpoint_query(config, self.checkpoints_keyspace)):
             doc = row[self.checkpoints_collection_name]
-
-            write_docs = [
-                write_row.get(self.checkpoint_writes_collection_name, {})
-                async for write_row in self._query(*documents.pending_writes_query(doc, self.checkpoint_writes_keyspace))
-            ]
-            pending_writes = documents.pending_writes_from_documents(self.serde, write_docs)
-
-            return documents.checkpoint_tuple_from_document(self.serde, doc, pending_writes)
+            return documents.checkpoint_tuple_from_document(self.serde, doc, await self._pending_writes(doc))
 
         return None
+
+    async def _pending_writes(self, checkpoint_doc):
+        rows = self._query(*documents.pending_writes_query(checkpoint_doc, self.checkpoint_writes_keyspace))
+        write_docs = [row.get(self.checkpoint_writes_collection_name, {}) async for row in rows]
+        return documents.pending_writes_from_documents(self.serde, write_docs)
 
     async def alist(
             self,
@@ -270,7 +268,7 @@ class AsyncCouchbaseSaver(BaseCheckpointSaver):
         ))
         docs = (row[self.checkpoints_collection_name] async for row in rows)
         async for doc in documents.aselect_documents(self.serde, docs, filter, limit):
-            yield documents.checkpoint_tuple_from_document(self.serde, doc)
+            yield documents.checkpoint_tuple_from_document(self.serde, doc, await self._pending_writes(doc))
 
     async def aput(
             self,
@@ -301,11 +299,101 @@ class AsyncCouchbaseSaver(BaseCheckpointSaver):
         await collection.upsert(key, doc, UpsertOptions(timeout=DEFAULT_TIMEOUT))
         return next_config
 
+    async def adelete_thread(self, thread_id: str) -> None:
+        """Delete every checkpoint and pending write of a thread, in all namespaces.
+
+        Needs only the roles the saver already uses: ``query_select`` to find the documents and
+        ``data_writer`` to remove them. Deleting a thread that doesn't exist does nothing.
+        """
+        checkpoints, writes = await self._collections()
+        for keyspace, collection in (
+            (self.checkpoints_keyspace, checkpoints),
+            (self.checkpoint_writes_keyspace, writes),
+        ):
+            await self._remove(collection, await self._all(documents.thread_document_ids_query(thread_id, keyspace)))
+
+    async def adelete_for_runs(self, run_ids: Sequence[str]) -> None:
+        """Delete the checkpoints written by the given runs, with their pending writes.
+
+        See ``CouchbaseSaver.delete_for_runs``.
+        """
+        run_ids = documents.thread_ids_argument(run_ids, "run_ids")
+        if not run_ids:
+            return
+        checkpoints, writes = await self._collections()
+        for ref in await self._all(documents.run_checkpoints_query(run_ids, self.checkpoints_keyspace)):
+            write_keys = await self._all(documents.checkpoint_write_ids_query(
+                ref["thread_id"], ref.get("checkpoint_ns", ""), ref["checkpoint_id"], self.checkpoint_writes_keyspace,
+            ))
+            await self._remove(writes, write_keys)
+            await self._remove(checkpoints, [ref["id"]])
+
+    async def acopy_thread(self, source_thread_id: str, target_thread_id: str) -> None:
+        """Copy every checkpoint and pending write of a thread to another thread.
+
+        See ``CouchbaseSaver.copy_thread``.
+        """
+        target = str(target_thread_id)
+        checkpoints, writes = await self._collections()
+        for keyspace, collection, copy in (
+            (self.checkpoints_keyspace, checkpoints, documents.copied_checkpoint_document),
+            (self.checkpoint_writes_keyspace, writes, documents.copied_write_document),
+        ):
+            for row in await self._all(documents.thread_documents_query(source_thread_id, keyspace)):
+                key, doc = copy(row["doc"], target)
+                await collection.upsert(key, doc, UpsertOptions(timeout=DEFAULT_TIMEOUT))
+
+    async def aprune(self, thread_ids: Sequence[str], *, strategy: str = "keep_latest") -> None:
+        """Prune checkpoints of the given threads.
+
+        See ``CouchbaseSaver.prune``.
+        """
+        thread_ids = documents.thread_ids_argument(thread_ids, "thread_ids")
+        if strategy not in documents.PRUNE_STRATEGIES:
+            raise ValueError(f"Unknown prune strategy: {strategy!r}")
+        checkpoints, writes = await self._collections()
+        for thread_id in thread_ids:
+            if strategy == "delete":
+                await self.adelete_thread(thread_id)
+                continue
+            # Writes first: a checkpoint saved between the two reads then counts as the latest
+            # and keeps its writes, instead of losing them.
+            write_refs = await self._all(documents.thread_refs_query(thread_id, self.checkpoint_writes_keyspace))
+            checkpoint_refs = await self._all(documents.thread_refs_query(thread_id, self.checkpoints_keyspace))
+            checkpoint_keys, write_keys = documents.keep_latest_deletions(checkpoint_refs, write_refs)
+            await self._remove(writes, write_keys)
+            await self._remove(checkpoints, checkpoint_keys)
+
+    async def _collections(self):
+        """The checkpoint and write collections, resolved after connecting, as ``aput`` does.
+
+        A saver constructed directly (not through ``from_conn_info``/``from_cluster``) never ran
+        ``create_collections``, which is what sets the collection attributes.
+        """
+        await self.bucket.on_connect()
+        scope = self.bucket.scope(self.scope_name)
+        return (
+            scope.collection(self.checkpoints_collection_name),
+            scope.collection(self.checkpoint_writes_collection_name),
+        )
+
+    async def _all(self, query) -> list:
+        return [row async for row in self._query(*query)]
+
+    @staticmethod
+    async def _remove(collection, keys) -> None:
+        for key in keys:
+            try:
+                await collection.remove(key, RemoveOptions(timeout=DEFAULT_TIMEOUT))
+            except DocumentNotFoundException:
+                pass  # already gone, e.g. removed by a concurrent delete
+
     async def aput_writes(
             self,
             config: RunnableConfig,
             writes: Sequence[Tuple[str, Any]],
             task_id: str,
+            task_path: str = "",
         ) -> None:
         """Store intermediate writes linked to a checkpoint asynchronously.
 
@@ -315,9 +403,10 @@ class AsyncCouchbaseSaver(BaseCheckpointSaver):
             config (RunnableConfig): Configuration of the related checkpoint.
             writes (Sequence[Tuple[str, Any]]): List of writes to store, each as (channel, value) pair.
             task_id (str): Identifier for the task creating the writes.
+            task_path (str): Path of the task creating the writes; orders pending writes.
         """
         await self.bucket.on_connect()
         collection = self.bucket.scope(self.scope_name).collection(self.checkpoint_writes_collection_name)
 
-        for key, doc in documents.write_documents(self.serde, config, writes, task_id):
+        for key, doc in documents.write_documents(self.serde, config, writes, task_id, task_path):
             await collection.upsert(key, doc, UpsertOptions(timeout=DEFAULT_TIMEOUT))
