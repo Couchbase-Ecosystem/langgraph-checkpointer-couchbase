@@ -1,4 +1,5 @@
 """Offline tests for authentication and collection setup. No Couchbase cluster is needed."""
+
 import warnings
 from types import SimpleNamespace
 from unittest import mock
@@ -69,9 +70,10 @@ def test_invalid_credential_combinations_raise(username, password, token):
 
 @pytest.fixture
 def sync_cluster():
-    with mock.patch.object(couchbase_saver, "Cluster") as cluster_cls, mock.patch.object(
-        couchbase_saver, "ClusterOptions"
-    ) as options_cls:
+    with (
+        mock.patch.object(couchbase_saver, "Cluster") as cluster_cls,
+        mock.patch.object(couchbase_saver, "ClusterOptions") as options_cls,
+    ):
         yield cluster_cls, options_cls
 
 
@@ -110,9 +112,10 @@ def fake_async_cluster():
 @pytest.mark.asyncio
 async def test_async_from_conn_info_with_jwt():
     cluster = fake_async_cluster()
-    with mock.patch.object(async_cb_saver.ACluster, "connect", mock.AsyncMock(return_value=cluster)), mock.patch.object(
-        async_cb_saver, "ClusterOptions"
-    ) as options_cls:
+    with (
+        mock.patch.object(async_cb_saver.ACluster, "connect", mock.AsyncMock(return_value=cluster)),
+        mock.patch.object(async_cb_saver, "ClusterOptions") as options_cls,
+    ):
         async with AsyncCouchbaseSaver.from_conn_info(cb_jwt_token="token", **TARGET) as saver:
             assert saver.cluster is cluster
     assert isinstance(options_cls.call_args.args[0], JwtAuthenticator)
@@ -122,9 +125,10 @@ async def test_async_from_conn_info_with_jwt():
 @pytest.mark.asyncio
 async def test_async_from_conn_info_with_password():
     cluster = fake_async_cluster()
-    with mock.patch.object(async_cb_saver.ACluster, "connect", mock.AsyncMock(return_value=cluster)), mock.patch.object(
-        async_cb_saver, "ClusterOptions"
-    ) as options_cls:
+    with (
+        mock.patch.object(async_cb_saver.ACluster, "connect", mock.AsyncMock(return_value=cluster)),
+        mock.patch.object(async_cb_saver, "ClusterOptions") as options_cls,
+    ):
         async with AsyncCouchbaseSaver.from_conn_info(cb_username="user", cb_password="pass", **TARGET):
             pass
     assert isinstance(options_cls.call_args.args[0], PasswordAuthenticator)
@@ -277,7 +281,9 @@ async def test_async_probe_reports_missing_collection():
 def timeout(exception_type, retry_reasons):
     error = exception_type(message="timed out")
     context = SimpleNamespace(retry_reasons=set(retry_reasons))
-    return error, mock.patch.object(exception_type, "error_context", new_callable=mock.PropertyMock, return_value=context)
+    return error, mock.patch.object(
+        exception_type, "error_context", new_callable=mock.PropertyMock, return_value=context
+    )
 
 
 @pytest.mark.parametrize("exception_type", [AmbiguousTimeoutException, UnAmbiguousTimeoutException])

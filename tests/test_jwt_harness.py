@@ -1,4 +1,5 @@
 """Offline tests for scripts/jwt_harness.py recovery logic. No Couchbase cluster is needed."""
+
 import json
 import sys
 from pathlib import Path
@@ -115,8 +116,14 @@ def test_teardown_leaves_settings_alone_when_issuer_was_never_registered(harness
 @pytest.mark.parametrize(
     "first, second",
     [
-        (["setup", "--bucket", "b"], ["setup", "--bucket", "b", "--existing-issuer", "iss", "--secret-file", "{secret}"]),
-        (["setup", "--bucket", "b", "--existing-issuer", "iss", "--secret-file", "{secret}"], ["setup", "--bucket", "b"]),
+        (
+            ["setup", "--bucket", "b"],
+            ["setup", "--bucket", "b", "--existing-issuer", "iss", "--secret-file", "{secret}"],
+        ),
+        (
+            ["setup", "--bucket", "b", "--existing-issuer", "iss", "--secret-file", "{secret}"],
+            ["setup", "--bucket", "b"],
+        ),
     ],
     ids=["managed-then-existing", "existing-then-managed"],
 )
@@ -135,7 +142,9 @@ def test_existing_issuer_setup_saves_oauth_flag_before_enabling_it(harness, tmp_
     secret = tmp_path / "secret"
     secret.write_text("s3cret")
     issuer = {"name": "iss", "signingAlgorithm": "HS256", "audiences": ["aud"], "audClaim": "aud", "subClaim": "sub"}
-    admin = harness(FakeAdmin(settings={"enabled": True, "issuers": [issuer]}, oauth=False, fail_on="put_external_user"))
+    admin = harness(
+        FakeAdmin(settings={"enabled": True, "issuers": [issuer]}, oauth=False, fail_on="put_external_user")
+    )
     with pytest.raises(SystemExit):
         run("setup", "--bucket", "b", "--existing-issuer", "iss", "--secret-file", str(secret))
 

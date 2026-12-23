@@ -12,6 +12,7 @@ so the CI job that tests the dependency floors skips this file.
 Some conformance tests list checkpoints across all threads, so each capability gets a fresh
 pair of collections, with the recommended indexes, which is dropped afterwards.
 """
+
 import os
 import time
 import uuid
@@ -26,7 +27,6 @@ from couchbase.auth import PasswordAuthenticator  # noqa: E402
 from couchbase.cluster import Cluster  # noqa: E402
 from couchbase.exceptions import CollectionNotFoundException, KeyspaceNotFoundException  # noqa: E402
 from couchbase.options import ClusterOptions  # noqa: E402
-
 from langgraph.checkpoint.base import BaseCheckpointSaver  # noqa: E402
 
 from langgraph_checkpointer_couchbase import AsyncCouchbaseSaver, CouchbaseSaver  # noqa: E402
@@ -166,11 +166,7 @@ async def test_saver_passes_langgraph_conformance(registered):
     report = await conformance.validate(registered, capabilities=SUPPORTED)
     report.print_report()
 
-    failures = {
-        capability: result.failures
-        for capability, result in report.results.items()
-        if result.passed is False
-    }
+    failures = {capability: result.failures for capability, result in report.results.items() if result.passed is False}
     assert not failures, f"conformance failures: {failures}"
     detected = {capability for capability, result in report.results.items() if result.detected}
     assert detected == SUPPORTED, f"capabilities not detected: {SUPPORTED - detected}"

@@ -22,6 +22,7 @@ Environment:
 
 Only the standard library is needed, except for ``check``, which uses the package.
 """
+
 import argparse
 import asyncio
 import base64
@@ -37,7 +38,7 @@ import urllib.parse
 import urllib.request
 import uuid
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_STATE_PATH = REPO_ROOT / ".jwt-harness" / "state.json"
@@ -47,7 +48,7 @@ DEFAULT_TTL_S = 7200
 
 # External users the tokens map to, by ``sub``. ``app`` has no collection-management
 # rights, so the saver must find its collections already created.
-PROFILES: Dict[str, List[str]] = {
+PROFILES: dict[str, list[str]] = {
     "full": [
         "bucket_full_access[{bucket}]",
         "query_select[{bucket}]",
@@ -85,8 +86,8 @@ def mint_token(
     aud_claim: str = "aud",
     sub_claim: str = "sub",
     ttl_s: int = DEFAULT_TTL_S,
-    issued_at: Optional[int] = None,
-    extra_claims: Optional[Dict[str, Any]] = None,
+    issued_at: int | None = None,
+    extra_claims: dict[str, Any] | None = None,
 ) -> str:
     """Return an HS256-signed JWT. A negative ``ttl_s`` gives a token that has already expired."""
     now = int(time.time()) if issued_at is None else issued_at
@@ -108,7 +109,7 @@ def mint_token(
     return f"{signing_input}.{_b64url(signature)}"
 
 
-def state_token(state: Dict[str, Any], subject: str, **kwargs: Any) -> str:
+def state_token(state: dict[str, Any], subject: str, **kwargs: Any) -> str:
     """Mint a token for ``subject`` from the issuer recorded in the harness state."""
     issuer = state.get("issuer") or {}
     return mint_token(
@@ -122,11 +123,11 @@ def state_token(state: Dict[str, Any], subject: str, **kwargs: Any) -> str:
     )
 
 
-def token_subject(state: Dict[str, Any], token: str) -> str:
+def token_subject(state: dict[str, Any], token: str) -> str:
     return decode_claims(token)[(state.get("issuer") or {}).get("sub_claim", "sub")]
 
 
-def decode_claims(token: str) -> Dict[str, Any]:
+def decode_claims(token: str) -> dict[str, Any]:
     """A token's claims, without verifying it (for diagnostics)."""
     payload = token.split(".")[1]
     return json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4)))
@@ -139,19 +140,19 @@ def state_path() -> Path:
     return Path(os.environ.get("COUCHBASE_JWT_HARNESS_STATE") or DEFAULT_STATE_PATH)
 
 
-def load_state() -> Optional[Dict[str, Any]]:
+def load_state() -> dict[str, Any] | None:
     path = state_path()
     return json.loads(path.read_text()) if path.exists() else None
 
 
-def save_state(state: Dict[str, Any]) -> None:
+def save_state(state: dict[str, Any]) -> None:
     path = state_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(state, indent=2))
     path.chmod(0o600)
 
 
-def require_state() -> Dict[str, Any]:
+def require_state() -> dict[str, Any]:
     state = load_state()
     if state is None:
         raise SystemExit(f"error: no harness state at {state_path()}. Run `setup` first.")
@@ -184,7 +185,7 @@ class Admin:
         return cls(os.environ.get("COUCHBASE_MGMT_URL") or "http://localhost:8091", username, password)
 
     def request(
-        self, method: str, path: str, *, json_body: Any = None, form: Optional[Dict[str, str]] = None, ok_404: bool = False
+        self, method: str, path: str, *, json_body: Any = None, form: dict[str, str] | None = None, ok_404: bool = False
     ):
         headers = {"Authorization": self._auth_header}
         data = None
@@ -211,10 +212,10 @@ class Admin:
     def server_version(self) -> str:
         return (self.request("GET", "/pools") or {}).get("implementationVersion", "unknown")
 
-    def get_jwt_settings(self) -> Dict[str, Any]:
+    def get_jwt_settings(self) -> dict[str, Any]:
         return self.request("GET", "/settings/jwt") or {}
 
-    def put_jwt_settings(self, settings: Dict[str, Any]) -> None:
+    def put_jwt_settings(self, settings: dict[str, Any]) -> None:
         self.request("PUT", "/settings/jwt", json_body=settings)
 
     def delete_jwt_settings(self) -> None:
@@ -226,7 +227,7 @@ class Admin:
     def set_oauth_bearer_enabled(self, enabled: bool) -> None:
         self.request("POST", "/settings/security", form={"oauthBearerEnabled": str(enabled).lower()})
 
-    def put_external_user(self, name: str, roles: List[str]) -> None:
+    def put_external_user(self, name: str, roles: list[str]) -> None:
         path = "/settings/rbac/users/external/" + urllib.parse.quote(name)
         self.request("PUT", path, form={"name": name, "roles": ",".join(roles)})
 
@@ -236,7 +237,7 @@ class Admin:
         return self.request("DELETE", path, ok_404=True) is not NOT_FOUND
 
 
-def build_issuer(secret: str) -> Dict[str, Any]:
+def build_issuer(secret: str) -> dict[str, Any]:
     """The issuer definition the harness registers with the cluster."""
     return {
         "name": ISSUER_NAME,
@@ -253,7 +254,7 @@ def build_issuer(secret: str) -> Dict[str, Any]:
     }
 
 
-def other_issuers(settings: Dict[str, Any]) -> List[Dict[str, Any]]:
+def other_issuers(settings: dict[str, Any]) -> list[dict[str, Any]]:
     return [issuer for issuer in settings.get("issuers") or [] if issuer.get("name") != ISSUER_NAME]
 
 
@@ -273,7 +274,9 @@ def cmd_setup(args: argparse.Namespace) -> int:
     if args.existing_issuer:
         return setup_existing_issuer(args, admin, current, oauth_bearer_was)
 
-    masked = [issuer["name"] for issuer in other_issuers(current) if set(str(issuer.get("sharedSecret") or "")) == {"*"}]
+    masked = [
+        issuer["name"] for issuer in other_issuers(current) if set(str(issuer.get("sharedSecret") or "")) == {"*"}
+    ]
     if masked and not args.allow_masked_secrets:
         raise SystemExit(
             f"error: issuer(s) {', '.join(masked)} already exist with a masked sharedSecret. Writing the JWT "
@@ -292,7 +295,13 @@ def cmd_setup(args: argparse.Namespace) -> int:
     save_state(
         {
             "secret": secret,
-            "issuer": {"name": ISSUER_NAME, "audience": AUDIENCE, "aud_claim": "aud", "sub_claim": "sub", "managed": True},
+            "issuer": {
+                "name": ISSUER_NAME,
+                "audience": AUDIENCE,
+                "aud_claim": "aud",
+                "sub_claim": "sub",
+                "managed": True,
+            },
             "bucket": args.bucket,
             "original_settings": original,
             "oauth_bearer_enabled": oauth_bearer_was,
@@ -317,7 +326,9 @@ def setup_existing_issuer(args, admin, current, oauth_bearer_was) -> int:
         names = ", ".join(i.get("name", "?") for i in current.get("issuers") or []) or "none"
         raise SystemExit(f"error: no issuer named {args.existing_issuer!r} on the cluster (found: {names}).")
     if issuer.get("signingAlgorithm") != "HS256":
-        raise SystemExit(f"error: issuer {args.existing_issuer!r} uses {issuer.get('signingAlgorithm')}; only HS256 can be reused.")
+        raise SystemExit(
+            f"error: issuer {args.existing_issuer!r} uses {issuer.get('signingAlgorithm')}; only HS256 can be reused."
+        )
     if issuer.get("subMaps") or issuer.get("jitProvisioning"):
         print("note: the issuer has subMaps or JIT provisioning; tokens may map to other users than the harness's.")
     if not current.get("enabled", True):
@@ -347,7 +358,7 @@ def setup_existing_issuer(args, admin, current, oauth_bearer_was) -> int:
     return 0
 
 
-def read_secret(secret_file: Optional[str]) -> str:
+def read_secret(secret_file: str | None) -> str:
     if secret_file:
         secret = Path(secret_file).read_text().strip()
     else:
@@ -365,11 +376,11 @@ def enable_oauth_bearer(admin: "Admin") -> None:
         print("Enabled oauthBearerEnabled (needed for SDK KV connections with a JWT).")
 
 
-def planned_users() -> List[str]:
+def planned_users() -> list[str]:
     return [subject_for(profile) for profile in PROFILES]
 
 
-def create_users(admin: "Admin", bucket: str) -> List[str]:
+def create_users(admin: "Admin", bucket: str) -> list[str]:
     users = []
     for profile, templates in PROFILES.items():
         name = subject_for(profile)
@@ -389,7 +400,7 @@ def print_next_steps() -> None:
 
 def cmd_token(args: argparse.Namespace) -> int:
     state = require_state()
-    extra: Dict[str, Any] = {}
+    extra: dict[str, Any] = {}
     for item in args.claim or []:
         name, sep, value = item.partition("=")
         if not sep:
@@ -404,10 +415,11 @@ def cmd_token(args: argparse.Namespace) -> int:
 
 
 def cmd_check(args: argparse.Namespace) -> int:
+    from datetime import timedelta
+
     from couchbase.auth import JwtAuthenticator
     from couchbase.cluster import Cluster
     from couchbase.options import ClusterOptions
-    from datetime import timedelta
     from langgraph.checkpoint.base import empty_checkpoint
 
     sys.path.insert(0, str(REPO_ROOT))
@@ -546,7 +558,7 @@ def cmd_teardown(args: argparse.Namespace) -> int:
     return 0
 
 
-def finish_teardown(admin: "Admin", state: Optional[Dict[str, Any]]) -> None:
+def finish_teardown(admin: "Admin", state: dict[str, Any] | None) -> None:
     if state and state.get("oauth_bearer_enabled") is False:
         admin.set_oauth_bearer_enabled(False)
         print("Restored oauthBearerEnabled=false.")
@@ -555,10 +567,8 @@ def finish_teardown(admin: "Admin", state: Optional[Dict[str, Any]]) -> None:
         print(f"Deleted {state_path()}")
 
 
-def main(argv: Optional[List[str]] = None) -> int:
-    parser = argparse.ArgumentParser(
-        prog="python scripts/jwt_harness.py", description=__doc__.split("\n\n")[0]
-    )
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="python scripts/jwt_harness.py", description=__doc__.split("\n\n")[0])
     commands = parser.add_subparsers(dest="command", required=True)
 
     setup = commands.add_parser("setup", help="register the issuer and test users")
@@ -583,7 +593,9 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     token = commands.add_parser("token", help="mint a token")
     token.add_argument("--profile", choices=sorted(PROFILES), default="full")
-    token.add_argument("--ttl", type=int, default=DEFAULT_TTL_S, metavar="SECONDS", help="negative for an expired token")
+    token.add_argument(
+        "--ttl", type=int, default=DEFAULT_TTL_S, metavar="SECONDS", help="negative for an expired token"
+    )
     token.add_argument("--sub", help="token subject (default: the profile's harness user)")
     token.add_argument("--claim", action="append", metavar="NAME=VALUE", help="extra claim; VALUE is JSON if it parses")
     token.add_argument("--export", action="store_true", help="print as a shell export line")

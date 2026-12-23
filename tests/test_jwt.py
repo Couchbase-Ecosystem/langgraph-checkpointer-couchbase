@@ -10,6 +10,7 @@ Needs CB_CLUSTER, CB_BUCKET, CB_SCOPE, COUCHBASE_JWT_TOKEN and the harness state
 which the tests use to mint fresh, expired and data-only tokens. Token login needs TLS:
 CB_CLUSTER must be ``couchbases://...`` (``?tls_verify=none`` for a local self-signed certificate).
 """
+
 import os
 import sys
 import uuid
@@ -99,7 +100,9 @@ async def test_async_data_only_user_uses_existing_collections():
     "bad_token",
     [
         pytest.param(lambda: token(ttl_s=-120), id="expired"),
-        pytest.param(lambda: jwt_harness.state_token({**STATE, "secret": "wrong"}, "langgraph-jwt-full"), id="bad-signature"),
+        pytest.param(
+            lambda: jwt_harness.state_token({**STATE, "secret": "wrong"}, "langgraph-jwt-full"), id="bad-signature"
+        ),
     ],
 )
 def test_rejected_token_raises_authentication_exception_at_connect(bad_token):
@@ -122,9 +125,7 @@ def test_rotating_to_rejected_token_fails_operations_until_rotated_back():
 def test_data_only_user_gets_clear_error_for_missing_collections():
     missing = f"missing_{uuid.uuid4().hex[:8]}"
     with pytest.raises(MissingCollectionsError, match=missing):
-        with CouchbaseSaver.from_conn_info(
-            **conn(cb_jwt_token=token("app"), checkpoints_collection_name=missing)
-        ):
+        with CouchbaseSaver.from_conn_info(**conn(cb_jwt_token=token("app"), checkpoints_collection_name=missing)):
             pass
 
 

@@ -1,4 +1,5 @@
 """The package refuses to import on Python versions older than 3.11."""
+
 import importlib
 import sys
 

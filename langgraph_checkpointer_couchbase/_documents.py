@@ -6,8 +6,10 @@ the SQL++ statements, and turning query rows back into ``CheckpointTuple``
 values. Keeping it in one place stops the two savers from drifting apart, and
 lets the layout be tested without a cluster.
 """
+
 import logging
-from typing import Any, AsyncIterable, AsyncIterator, Dict, Iterable, Iterator, List, Optional, Sequence, Tuple, cast
+from collections.abc import AsyncIterable, AsyncIterator, Iterable, Iterator, Sequence
+from typing import Any, cast
 
 from langchain_core.runnables import RunnableConfig
 from langgraph.checkpoint.base import (
@@ -26,8 +28,8 @@ logger = logging.getLogger(__name__)
 # Serialization type assumed for metadata written before ``metadata_type`` was stored.
 DEFAULT_METADATA_TYPE = "json"
 
-Query = Tuple[str, List[Any]]
-PendingWrite = Tuple[str, str, Any]
+Query = tuple[str, list[Any]]
+PendingWrite = tuple[str, str, Any]
 
 
 def collection_keyspace(bucket_name: str, scope_name: str, collection_name: str) -> str:
@@ -47,7 +49,7 @@ def get_checkpoint_query(config: RunnableConfig, keyspace: str) -> Query:
     checkpoint_id = get_checkpoint_id(config)
 
     query = f"SELECT * FROM {keyspace} WHERE thread_id = $1 AND checkpoint_ns = $2"
-    params: List[Any] = [thread_id, checkpoint_ns]
+    params: list[Any] = [thread_id, checkpoint_ns]
     if checkpoint_id:
         query += " AND checkpoint_id = $3"
         params.append(checkpoint_id)
@@ -55,7 +57,7 @@ def get_checkpoint_query(config: RunnableConfig, keyspace: str) -> Query:
     return query, params
 
 
-def pending_writes_query(checkpoint_doc: Dict[str, Any], keyspace: str) -> Query:
+def pending_writes_query(checkpoint_doc: dict[str, Any], keyspace: str) -> Query:
     """Query for the writes stored against a checkpoint document."""
     query = f"SELECT * FROM {keyspace} WHERE thread_id = $1 AND checkpoint_ns = $2 AND checkpoint_id = $3"
     params = [
@@ -78,7 +80,7 @@ def thread_document_ids_query(thread_id: str, keyspace: str) -> Query:
 PRUNE_STRATEGIES = ("keep_latest", "delete")
 
 
-def thread_ids_argument(thread_ids: Sequence[str], name: str) -> List[str]:
+def thread_ids_argument(thread_ids: Sequence[str], name: str) -> list[str]:
     """``thread_ids``/``run_ids`` as strings; a bare string is refused, as LangGraph's savers do."""
     if isinstance(thread_ids, str):
         raise TypeError(f"{name} must be a sequence of IDs, not a str")
@@ -121,8 +123,8 @@ def checkpoint_write_ids_query(thread_id: str, checkpoint_ns: str, checkpoint_id
 
 
 def keep_latest_deletions(
-    checkpoint_refs: Iterable[Dict[str, Any]], write_refs: Iterable[Dict[str, Any]]
-) -> Tuple[List[str], List[str]]:
+    checkpoint_refs: Iterable[dict[str, Any]], write_refs: Iterable[dict[str, Any]]
+) -> tuple[list[str], list[str]]:
     """Checkpoint keys and write keys ``prune(strategy="keep_latest")`` deletes from one thread.
 
     Keeps the latest checkpoint of each namespace (the one ``get_tuple`` loads: checkpoint ids
@@ -130,7 +132,7 @@ def keep_latest_deletions(
     and ``write_refs`` are rows of ``thread_refs_query``.
     """
     checkpoint_refs = list(checkpoint_refs)
-    latest: Dict[str, str] = {}
+    latest: dict[str, str] = {}
     for ref in checkpoint_refs:
         ns = ref.get("checkpoint_ns", "")
         if ns not in latest or ref["checkpoint_id"] > latest[ns]:
@@ -143,13 +145,13 @@ def keep_latest_deletions(
     return doomed(checkpoint_refs), doomed(write_refs)
 
 
-def copied_checkpoint_document(doc: Dict[str, Any], target_thread_id: str) -> Tuple[str, Dict[str, Any]]:
+def copied_checkpoint_document(doc: dict[str, Any], target_thread_id: str) -> tuple[str, dict[str, Any]]:
     """The key and document of a checkpoint copied to another thread (ids and parents unchanged)."""
     copy = {**doc, "thread_id": target_thread_id}
     return _key(target_thread_id, copy["checkpoint_ns"], copy["checkpoint_id"]), copy
 
 
-def copied_write_document(doc: Dict[str, Any], target_thread_id: str) -> Tuple[str, Dict[str, Any]]:
+def copied_write_document(doc: dict[str, Any], target_thread_id: str) -> tuple[str, dict[str, Any]]:
     """The key and document of a pending write copied to another thread."""
     copy = {**doc, "thread_id": target_thread_id}
     key = _key(target_thread_id, copy["checkpoint_ns"], copy["checkpoint_id"], copy.get("task_id"), copy.get("idx", 0))
@@ -157,12 +159,12 @@ def copied_write_document(doc: Dict[str, Any], target_thread_id: str) -> Tuple[s
 
 
 def list_checkpoints_query(
-    config: Optional[RunnableConfig],
+    config: RunnableConfig | None,
     keyspace: str,
     *,
-    filter: Optional[Dict[str, Any]] = None,
-    before: Optional[RunnableConfig] = None,
-    limit: Optional[int] = None,
+    filter: dict[str, Any] | None = None,
+    before: RunnableConfig | None = None,
+    limit: int | None = None,
 ) -> Query:
     """Query for checkpoints, newest first.
 
@@ -171,7 +173,7 @@ def list_checkpoints_query(
     the limit has to count matching checkpoints, not rows.
     """
     query = f"SELECT * FROM {keyspace} WHERE 1=1"
-    params: List[Any] = []
+    params: list[Any] = []
 
     if config is not None:
         query += " AND thread_id = $1 AND checkpoint_ns = $2"
@@ -196,7 +198,7 @@ def checkpoint_document(
     config: RunnableConfig,
     checkpoint: Checkpoint,
     metadata: CheckpointMetadata,
-) -> Tuple[str, Dict[str, Any], RunnableConfig]:
+) -> tuple[str, dict[str, Any], RunnableConfig]:
     """Build the key and document for a checkpoint, and the config ``put`` returns."""
     thread_id = config["configurable"]["thread_id"]
     checkpoint_ns = config["configurable"]["checkpoint_ns"]
@@ -221,9 +223,7 @@ def checkpoint_document(
     # A graph run merges config["metadata"] into the checkpoint metadata; a direct put() may not.
     # Key presence, not truthiness: a run_id the checkpoint's own metadata sets always wins.
     own_metadata = metadata or {}
-    run_id = (
-        own_metadata["run_id"] if "run_id" in own_metadata else (config.get("metadata") or {}).get("run_id")
-    )
+    run_id = own_metadata["run_id"] if "run_id" in own_metadata else (config.get("metadata") or {}).get("run_id")
     if run_id is not None:
         # Metadata is stored encoded; delete_for_runs needs run_id where SQL++ can see it.
         doc["run_id"] = str(run_id)
@@ -241,10 +241,10 @@ def checkpoint_document(
 def write_documents(
     serde: SerializerProtocol,
     config: RunnableConfig,
-    writes: Sequence[Tuple[str, Any]],
+    writes: Sequence[tuple[str, Any]],
     task_id: str,
     task_path: str = "",
-) -> Iterator[Tuple[str, Dict[str, Any]]]:
+) -> Iterator[tuple[str, dict[str, Any]]]:
     """Yield the key and document for each pending write.
 
     ``task_path`` is stored so pending writes can be returned in LangGraph's
@@ -257,20 +257,23 @@ def write_documents(
     for idx, (channel, value) in enumerate(writes):
         type_, serialized_value = serde.dumps_typed(value)
         key = _key(thread_id, checkpoint_ns, checkpoint_id, task_id, idx)
-        yield key, {
-            "thread_id": thread_id,
-            "checkpoint_ns": checkpoint_ns,
-            "checkpoint_id": checkpoint_id,
-            "task_id": task_id,
-            "task_path": task_path,
-            "idx": idx,
-            "channel": channel,
-            "type": type_,
-            "value": _encode_binary(serialized_value),
-        }
+        yield (
+            key,
+            {
+                "thread_id": thread_id,
+                "checkpoint_ns": checkpoint_ns,
+                "checkpoint_id": checkpoint_id,
+                "task_id": task_id,
+                "task_path": task_path,
+                "idx": idx,
+                "channel": channel,
+                "type": type_,
+                "value": _encode_binary(serialized_value),
+            },
+        )
 
 
-def pending_write_from_document(serde: SerializerProtocol, doc: Dict[str, Any]) -> Optional[PendingWrite]:
+def pending_write_from_document(serde: SerializerProtocol, doc: dict[str, Any]) -> PendingWrite | None:
     """Decode a pending-write document, or return None if it has no ``task_id``."""
     if "task_id" not in doc:
         return None
@@ -281,9 +284,7 @@ def pending_write_from_document(serde: SerializerProtocol, doc: Dict[str, Any]) 
     )
 
 
-def pending_writes_from_documents(
-    serde: SerializerProtocol, docs: Iterable[Dict[str, Any]]
-) -> List[PendingWrite]:
+def pending_writes_from_documents(serde: SerializerProtocol, docs: Iterable[dict[str, Any]]) -> list[PendingWrite]:
     """Decode the pending-write documents of a checkpoint, skipping any without a ``task_id``.
 
     Returned in ``writes_sort_key`` order (task path, task id, index), the order in which
@@ -301,13 +302,13 @@ def pending_writes_from_documents(
     return [write for _, write in decoded]
 
 
-def _metadata_from_document(serde: SerializerProtocol, doc: Dict[str, Any]) -> Optional[CheckpointMetadata]:
+def _metadata_from_document(serde: SerializerProtocol, doc: dict[str, Any]) -> CheckpointMetadata | None:
     if not doc.get("metadata"):
         return None
     return serde.loads_typed((doc.get("metadata_type", DEFAULT_METADATA_TYPE), _decode_binary(doc["metadata"])))
 
 
-def metadata_matches(serde: SerializerProtocol, doc: Dict[str, Any], filter: Optional[Dict[str, Any]]) -> bool:
+def metadata_matches(serde: SerializerProtocol, doc: dict[str, Any], filter: dict[str, Any] | None) -> bool:
     """Whether a checkpoint document's metadata has every key/value in ``filter``.
 
     Matches LangGraph's in-memory saver: each filter key must equal the top-level metadata value.
@@ -320,10 +321,10 @@ def metadata_matches(serde: SerializerProtocol, doc: Dict[str, Any], filter: Opt
 
 def select_documents(
     serde: SerializerProtocol,
-    docs: Iterable[Dict[str, Any]],
-    filter: Optional[Dict[str, Any]],
-    limit: Optional[int],
-) -> Iterator[Dict[str, Any]]:
+    docs: Iterable[dict[str, Any]],
+    filter: dict[str, Any] | None,
+    limit: int | None,
+) -> Iterator[dict[str, Any]]:
     """The checkpoint documents ``list`` returns: those matching ``filter``, at most ``limit``."""
     remaining = None if limit is None else int(limit)
     if remaining is not None and remaining <= 0:
@@ -340,10 +341,10 @@ def select_documents(
 
 async def aselect_documents(
     serde: SerializerProtocol,
-    docs: AsyncIterable[Dict[str, Any]],
-    filter: Optional[Dict[str, Any]],
-    limit: Optional[int],
-) -> AsyncIterator[Dict[str, Any]]:
+    docs: AsyncIterable[dict[str, Any]],
+    filter: dict[str, Any] | None,
+    limit: int | None,
+) -> AsyncIterator[dict[str, Any]]:
     """Async ``select_documents``."""
     remaining = None if limit is None else int(limit)
     if remaining is not None and remaining <= 0:
@@ -360,8 +361,8 @@ async def aselect_documents(
 
 def checkpoint_tuple_from_document(
     serde: SerializerProtocol,
-    doc: Dict[str, Any],
-    pending_writes: Optional[List[PendingWrite]] = None,
+    doc: dict[str, Any],
+    pending_writes: list[PendingWrite] | None = None,
 ) -> CheckpointTuple:
     """Decode a checkpoint document into a ``CheckpointTuple``.
 

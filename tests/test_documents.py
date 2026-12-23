@@ -2,6 +2,7 @@
 
 These need no Couchbase cluster.
 """
+
 from unittest import mock
 
 import pytest
@@ -95,7 +96,9 @@ def test_pending_write_without_task_id_is_skipped():
 
 
 def test_pending_writes_from_documents_skips_and_warns_without_task_id(caplog):
-    docs = [doc for _, doc in documents.write_documents(SERDE, config("c1"), [("items", "a"), ("items", "b")], "task-1")]
+    docs = [
+        doc for _, doc in documents.write_documents(SERDE, config("c1"), [("items", "a"), ("items", "b")], "task-1")
+    ]
     del docs[0]["task_id"]
 
     with caplog.at_level("WARNING", logger=documents.__name__):
@@ -111,11 +114,17 @@ def test_collection_keyspace_quotes_each_part():
 
 def test_get_checkpoint_query_latest_and_by_id():
     query, params = documents.get_checkpoint_query(config(), KEYSPACE)
-    assert query == f"SELECT * FROM {KEYSPACE} WHERE thread_id = $1 AND checkpoint_ns = $2 ORDER BY checkpoint_id DESC LIMIT 1"
+    assert (
+        query
+        == f"SELECT * FROM {KEYSPACE} WHERE thread_id = $1 AND checkpoint_ns = $2 ORDER BY checkpoint_id DESC LIMIT 1"
+    )
     assert params == ["t1", ""]
 
     query, params = documents.get_checkpoint_query(config("c1"), KEYSPACE)
-    assert query == f"SELECT * FROM {KEYSPACE} WHERE thread_id = $1 AND checkpoint_ns = $2 AND checkpoint_id = $3 ORDER BY checkpoint_id DESC LIMIT 1"
+    assert (
+        query
+        == f"SELECT * FROM {KEYSPACE} WHERE thread_id = $1 AND checkpoint_ns = $2 AND checkpoint_id = $3 ORDER BY checkpoint_id DESC LIMIT 1"
+    )
     assert params == ["t1", "", "c1"]
 
 
@@ -127,14 +136,20 @@ def test_get_checkpoint_query_defaults_missing_namespace():
 def test_pending_writes_query_targets_checkpoint():
     doc = {"thread_id": "t1", "checkpoint_ns": "sub", "checkpoint_id": "c1"}
     query, params = documents.pending_writes_query(doc, "`b`.`s`.`checkpoint_writes`")
-    assert query == "SELECT * FROM `b`.`s`.`checkpoint_writes` WHERE thread_id = $1 AND checkpoint_ns = $2 AND checkpoint_id = $3"
+    assert (
+        query
+        == "SELECT * FROM `b`.`s`.`checkpoint_writes` WHERE thread_id = $1 AND checkpoint_ns = $2 AND checkpoint_id = $3"
+    )
     assert params == ["t1", "sub", "c1"]
 
 
 def test_list_checkpoints_query_numbers_parameters_in_order():
     query, params = documents.list_checkpoints_query(
-        config(), KEYSPACE,
-        filter={"source": "loop"}, before=config("c9"), limit=5,
+        config(),
+        KEYSPACE,
+        filter={"source": "loop"},
+        before=config("c9"),
+        limit=5,
     )
     # Metadata is stored encoded, so the filter is applied in Python and the limit with it.
     assert query == (
@@ -222,38 +237,45 @@ def test_checkpoint_document_matches_v2_1_0_layout():
 
 def test_write_documents_match_v2_1_0_layout_plus_task_path():
     # The v2.1.0 layout, plus task_path (added after 2.2.0). Keys and the other fields are unchanged.
-    writes = list(documents.write_documents(
-        SERDE, config("c1", ns="ns"), [("items", "a"), ("count", 2)], "task-1", "~pull, 01"
-    ))
+    writes = list(
+        documents.write_documents(SERDE, config("c1", ns="ns"), [("items", "a"), ("count", 2)], "task-1", "~pull, 01")
+    )
 
     expected = []
     for idx, (channel, value) in enumerate([("items", "a"), ("count", 2)]):
         value_type, value_bytes = SERDE.dumps_typed(value)
-        expected.append((
-            f"t1::ns::c1::task-1::{idx}",
-            {
-                "thread_id": "t1",
-                "checkpoint_ns": "ns",
-                "checkpoint_id": "c1",
-                "task_id": "task-1",
-                "task_path": "~pull, 01",
-                "idx": idx,
-                "channel": channel,
-                "type": value_type,
-                "value": _encode_binary(value_bytes),
-            },
-        ))
+        expected.append(
+            (
+                f"t1::ns::c1::task-1::{idx}",
+                {
+                    "thread_id": "t1",
+                    "checkpoint_ns": "ns",
+                    "checkpoint_id": "c1",
+                    "task_id": "task-1",
+                    "task_path": "~pull, 01",
+                    "idx": idx,
+                    "channel": channel,
+                    "type": value_type,
+                    "value": _encode_binary(value_bytes),
+                },
+            )
+        )
     assert writes == expected
 
 
 def test_write_documents_default_task_path_is_empty():
-    (_, doc), = documents.write_documents(SERDE, config("c1"), [("ch", 1)], "task-1")
+    ((_, doc),) = documents.write_documents(SERDE, config("c1"), [("ch", 1)], "task-1")
     assert doc["task_path"] == ""
 
 
 def write_doc(task_id, idx, value, task_path=None):
-    doc = {"task_id": task_id, "idx": idx, "channel": "ch", "type": SERDE.dumps_typed(value)[0],
-           "value": _encode_binary(SERDE.dumps_typed(value)[1])}
+    doc = {
+        "task_id": task_id,
+        "idx": idx,
+        "channel": "ch",
+        "type": SERDE.dumps_typed(value)[0],
+        "value": _encode_binary(SERDE.dumps_typed(value)[1]),
+    }
     if task_path is not None:
         doc["task_path"] = task_path
     return doc
@@ -326,11 +348,8 @@ def test_savers_run_queries_as_prepared_statements(saver_cls):
     assert options.get("positional_parameters") == ["p"]
 
 
-
 def stored_checkpoint(checkpoint_id, metadata):
-    _, doc, _ = documents.checkpoint_document(
-        SERDE, config(), {**empty_checkpoint(), "id": checkpoint_id}, metadata
-    )
+    _, doc, _ = documents.checkpoint_document(SERDE, config(), {**empty_checkpoint(), "id": checkpoint_id}, metadata)
     return doc
 
 
@@ -430,10 +449,19 @@ def ref(id_, ns, checkpoint_id):
 
 
 def test_keep_latest_deletions_keeps_latest_checkpoint_per_namespace_and_its_writes():
-    checkpoints = [ref("root-1", "", "1ef1"), ref("root-3", "", "1ef3"), ref("root-2", "", "1ef2"),
-                   ref("child-1", "child", "1ef1"), ref("child-4", "child", "1ef4")]
-    writes = [ref("w-root-3", "", "1ef3"), ref("w-root-2", "", "1ef2"),
-              ref("w-child-4", "child", "1ef4"), ref("w-child-1", "child", "1ef1")]
+    checkpoints = [
+        ref("root-1", "", "1ef1"),
+        ref("root-3", "", "1ef3"),
+        ref("root-2", "", "1ef2"),
+        ref("child-1", "child", "1ef1"),
+        ref("child-4", "child", "1ef4"),
+    ]
+    writes = [
+        ref("w-root-3", "", "1ef3"),
+        ref("w-root-2", "", "1ef2"),
+        ref("w-child-4", "child", "1ef4"),
+        ref("w-child-1", "child", "1ef1"),
+    ]
     checkpoint_keys, write_keys = documents.keep_latest_deletions(checkpoints, writes)
     assert sorted(checkpoint_keys) == ["child-1", "root-1", "root-2"]
     assert sorted(write_keys) == ["w-child-1", "w-root-2"]
@@ -445,7 +473,12 @@ def test_keep_latest_deletions_drops_writes_of_missing_checkpoints():
 
 def test_copied_documents_move_to_the_target_thread_and_keep_ids():
     key, doc, _ = documents.checkpoint_document(SERDE, config("c1", ns="ns"), make_checkpoint(2), {"step": 2})
-    (write_key, write), = documents.write_documents(SERDE, {"configurable": {"thread_id": "t1", "checkpoint_ns": "ns", "checkpoint_id": doc["checkpoint_id"]}}, [("ch", 1)], "task-1")
+    ((write_key, write),) = documents.write_documents(
+        SERDE,
+        {"configurable": {"thread_id": "t1", "checkpoint_ns": "ns", "checkpoint_id": doc["checkpoint_id"]}},
+        [("ch", 1)],
+        "task-1",
+    )
 
     copy_key, copy = documents.copied_checkpoint_document(doc, "t2")
     assert copy_key == key.replace("t1::", "t2::", 1)

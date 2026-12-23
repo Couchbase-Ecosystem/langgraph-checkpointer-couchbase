@@ -1,7 +1,8 @@
 """Connection and collection setup shared by the sync and async savers. No I/O happens here."""
+
 import warnings
+from collections.abc import Iterable
 from datetime import timedelta
-from typing import Iterable, List, Optional, Union
 
 from couchbase.auth import JwtAuthenticator, PasswordAuthenticator
 from couchbase.exceptions import (
@@ -38,10 +39,10 @@ class MissingCollectionsError(RuntimeError):
 
 
 def authenticator(
-    cb_username: Optional[str],
-    cb_password: Optional[str],
-    cb_jwt_token: Optional[str],
-) -> Union[PasswordAuthenticator, JwtAuthenticator]:
+    cb_username: str | None,
+    cb_password: str | None,
+    cb_jwt_token: str | None,
+) -> PasswordAuthenticator | JwtAuthenticator:
     """Build the authenticator for ``from_conn_info`` from exactly one credential type."""
     uses_password = cb_username is not None or cb_password is not None
     uses_jwt = cb_jwt_token is not None
@@ -52,13 +53,12 @@ def authenticator(
         return JwtAuthenticator(cb_jwt_token)
     if cb_username is None or cb_password is None:
         raise ValueError(
-            "Pass cb_username and cb_password, or cb_jwt_token for JWT authentication "
-            "(Couchbase Server 8.5+)."
+            "Pass cb_username and cb_password, or cb_jwt_token for JWT authentication (Couchbase Server 8.5+)."
         )
     return PasswordAuthenticator(cb_username, cb_password)
 
 
-def warn_if_jwt_without_tls(cb_conn_str: str, cb_jwt_token: Optional[str]) -> None:
+def warn_if_jwt_without_tls(cb_conn_str: str, cb_jwt_token: str | None) -> None:
     """Warn when a JWT is used without TLS, which Couchbase Server 8.5 rejects for data access."""
     if cb_jwt_token is not None and not cb_conn_str.strip().lower().startswith("couchbases://"):
         warnings.warn(
@@ -70,20 +70,13 @@ def warn_if_jwt_without_tls(cb_conn_str: str, cb_jwt_token: Optional[str]) -> No
         )
 
 
-def missing_from_scopes(scopes: Iterable, scope_name: str, collection_names: Iterable[str]) -> List[str]:
+def missing_from_scopes(scopes: Iterable, scope_name: str, collection_names: Iterable[str]) -> list[str]:
     """The names in ``collection_names`` absent from ``scope_name`` in ``get_all_scopes()`` output."""
-    existing = {
-        collection.name
-        for scope in scopes
-        if scope.name == scope_name
-        for collection in scope.collections
-    }
+    existing = {collection.name for scope in scopes if scope.name == scope_name for collection in scope.collections}
     return [name for name in collection_names if name not in existing]
 
 
-def missing_collections_error(
-    bucket_name: str, scope_name: str, missing: Iterable[str]
-) -> MissingCollectionsError:
+def missing_collections_error(bucket_name: str, scope_name: str, missing: Iterable[str]) -> MissingCollectionsError:
     names = ", ".join(f"'{name}'" for name in missing)
     return MissingCollectionsError(
         f"Could not create collection(s) {names} in scope '{scope_name}' of bucket '{bucket_name}', "
