@@ -6,9 +6,9 @@ import logging
 from langchain_core.runnables import RunnableConfig
 from couchbase.cluster import Cluster
 from couchbase.bucket import Bucket
-from couchbase.auth import PasswordAuthenticator
-from couchbase.options import ClusterOptions, QueryOptions, UpsertOptions
-from couchbase.exceptions import CollectionAlreadyExistsException
+from couchbase.auth import JwtAuthenticator
+from couchbase.options import ClusterOptions, ExistsOptions, QueryOptions, UpsertOptions
+from couchbase.exceptions import CollectionAlreadyExistsException, CouchbaseException
 from couchbase.n1ql import QueryScanConsistency
 
 from langgraph.checkpoint.base import (
@@ -19,6 +19,7 @@ from langgraph.checkpoint.base import (
     CheckpointTuple,
 )
 
+from . import _connection as connection
 from . import _documents as documents
 from ._documents import DEFAULT_METADATA_TYPE  # noqa: F401  (kept importable from this module)
 
@@ -60,16 +61,28 @@ class CouchbaseSaver(BaseCheckpointSaver):
     @classmethod
     @contextmanager
     def from_conn_info(
-        cls, *, cb_conn_str :str, cb_username: str, cb_password: str, bucket_name: str, scope_name: str, checkpoints_collection_name: str = "checkpoints", checkpoint_writes_collection_name: str = "checkpoint_writes"    
+        cls,
+        *,
+        cb_conn_str: str,
+        cb_username: Optional[str] = None,
+        cb_password: Optional[str] = None,
+        cb_jwt_token: Optional[str] = None,
+        bucket_name: str,
+        scope_name: str,
+        checkpoints_collection_name: str = "checkpoints",
+        checkpoint_writes_collection_name: str = "checkpoint_writes",
     ) -> Iterator["CouchbaseSaver"]:
         """Create a CouchbaseSaver from connection information.
 
-        Cluster connection is created and closed automatically.
+        Cluster connection is created and closed automatically. Authenticate with either
+        ``cb_username`` and ``cb_password``, or ``cb_jwt_token`` (Couchbase Server 8.5+).
 
         Args:
             cb_conn_str: Connection string for the Couchbase cluster
             cb_username: Username for the Couchbase cluster
             cb_password: Password for the Couchbase cluster
+            cb_jwt_token: JWT to authenticate with instead of a username and password.
+                Rotate it with ``update_jwt_token`` before it expires.
             bucket_name: Name of the bucket to use
             scope_name: Name of the scope within the bucket
             checkpoints_collection_name: Name of the collection to store checkpoints
@@ -77,12 +90,14 @@ class CouchbaseSaver(BaseCheckpointSaver):
 
         Yields:
             CouchbaseSaver: An instance of the CouchbaseSaver
+
+        Raises:
+            ValueError: If neither or both credential types are given.
         """
-        
+        auth = connection.authenticator(cb_username, cb_password, cb_jwt_token)
+        connection.warn_if_jwt_without_tls(cb_conn_str, cb_jwt_token)
         cluster = None
         try:
-            # Connect to Couchbase Cluster
-            auth = PasswordAuthenticator(cb_username, cb_password)
             options = ClusterOptions(auth)
             cluster = Cluster(cb_conn_str, options)
             cluster.wait_until_ready(DEFAULT_TIMEOUT)
@@ -117,33 +132,68 @@ class CouchbaseSaver(BaseCheckpointSaver):
         yield saver
     
     def create_collections(self):
-        """Create collections in the Couchbase bucket if they do not exist."""
+        """Create the saver's collections if they do not exist.
 
+        If creating them fails, for example because the user lacks the Manage Scopes role, the
+        saver continues when both collections already exist and raises
+        ``MissingCollectionsError`` otherwise.
+        """
+        names = (self.checkpoints_collection_name, self.checkpoint_writes_collection_name)
         collection_manager = self.bucket.collections()
         try:
-            collection_manager.create_collection(self.scope_name, self.checkpoints_collection_name)
-        except CollectionAlreadyExistsException as _:
-            pass
-        except Exception as e:
-            logger.exception("Error creating collections")
-            raise e
-        finally:
-            self.checkpoints_collection = self.bucket.scope(self.scope_name).collection(self.checkpoints_collection_name)
-        
+            for name in names:
+                try:
+                    collection_manager.create_collection(self.scope_name, name)
+                except CollectionAlreadyExistsException:
+                    pass
+        except CouchbaseException as error:
+            missing = self._missing_collections(names)
+            if missing:
+                raise connection.missing_collections_error(self.bucket_name, self.scope_name, missing) from error
+            logger.debug("Could not create collections, but they exist; continuing: %s", error)
+
+        self.checkpoints_collection = self.scope.collection(self.checkpoints_collection_name)
+        self.checkpoint_writes_collection = self.scope.collection(self.checkpoint_writes_collection_name)
+
+    def _missing_collections(self, names):
         try:
-            collection_manager.create_collection(self.scope_name, self.checkpoint_writes_collection_name)
-        except CollectionAlreadyExistsException as _:
-            pass
-        except Exception as e:
-            logger.exception("Error creating collections")
-            raise e
-        finally:
-            self.checkpoint_writes_collection = self.bucket.scope(self.scope_name).collection(self.checkpoint_writes_collection_name)
+            scopes = self.bucket.collections().get_all_scopes()
+        except CouchbaseException:
+            # Users without collection-management rights may not list scopes; probe each collection.
+            return [name for name in names if not self._collection_exists(name)]
+        return connection.missing_from_scopes(scopes, self.scope_name, names)
+
+    def _collection_exists(self, name: str) -> bool:
+        try:
+            self.scope.collection(name).exists(
+                connection.EXISTENCE_CHECK_KEY, ExistsOptions(timeout=connection.EXISTENCE_CHECK_TIMEOUT)
+            )
+        except CouchbaseException as error:
+            if connection.is_missing_collection_error(error):
+                return False
+            raise
+        return True
+
+    def update_jwt_token(self, token: str) -> None:
+        """Replace the JWT used by the cluster connection, for example before it expires.
+
+        Existing connections re-authenticate with the new token. The library never fetches or
+        refreshes tokens itself. Works for savers built with ``cb_jwt_token`` or from a cluster
+        that uses ``JwtAuthenticator``; on other clusters the Couchbase SDK raises
+        ``InvalidArgumentException``.
+        """
+        self.cluster.set_authenticator(JwtAuthenticator(token))
 
     def _query(self, statement: str, params: list):
+        # Prepared (adhoc=False): the SDK prepares each statement once and then executes it by
+        # name, so the server plans it once, and plan stability can capture its plan.
         return self.cluster.query(
             statement,
-            QueryOptions(positional_parameters=params, scan_consistency=QueryScanConsistency.REQUEST_PLUS),
+            QueryOptions(
+                adhoc=False,
+                positional_parameters=params,
+                scan_consistency=QueryScanConsistency.REQUEST_PLUS,
+            ),
         )
 
     def get_tuple(self, config: RunnableConfig) -> Optional[CheckpointTuple]:
@@ -197,10 +247,12 @@ class CouchbaseSaver(BaseCheckpointSaver):
         Yields:
             Iterator[CheckpointTuple]: An iterator of checkpoint tuples.
         """
-        for row in self._query(*documents.list_checkpoints_query(
+        rows = self._query(*documents.list_checkpoints_query(
             config, self.checkpoints_keyspace, filter=filter, before=before, limit=limit,
-        )):
-            yield documents.checkpoint_tuple_from_document(self.serde, row[self.checkpoints_collection_name])
+        ))
+        docs = (row[self.checkpoints_collection_name] for row in rows)
+        for doc in documents.select_documents(self.serde, docs, filter, limit):
+            yield documents.checkpoint_tuple_from_document(self.serde, doc)
 
     def put(
             self,

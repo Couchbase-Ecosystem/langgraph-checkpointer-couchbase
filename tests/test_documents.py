@@ -2,10 +2,13 @@
 
 These need no Couchbase cluster.
 """
+from unittest import mock
+
 import pytest
 from langgraph.checkpoint.base import empty_checkpoint
 from langgraph.checkpoint.serde.jsonplus import JsonPlusSerializer
 
+import langgraph_checkpointer_couchbase
 from langgraph_checkpointer_couchbase import _documents as documents
 from langgraph_checkpointer_couchbase.utils import _encode_binary
 
@@ -133,14 +136,25 @@ def test_list_checkpoints_query_numbers_parameters_in_order():
         config(), KEYSPACE,
         filter={"source": "loop"}, before=config("c9"), limit=5,
     )
+    # Metadata is stored encoded, so the filter is applied in Python and the limit with it.
     assert query == (
         f"SELECT * FROM {KEYSPACE} WHERE 1=1"
         " AND thread_id = $1 AND checkpoint_ns = $2"
-        " AND metadata.source = $3"
-        " AND checkpoint_id < $4"
-        " ORDER BY checkpoint_id DESC LIMIT 5"
+        " AND checkpoint_id < $3"
+        " ORDER BY checkpoint_id DESC"
     )
-    assert params == ["t1", "", "loop", "c9"]
+    assert params == ["t1", "", "c9"]
+
+
+def test_list_checkpoints_query_without_filter_limits_in_sql():
+    query, params = documents.list_checkpoints_query(config(), KEYSPACE, before=config("c9"), limit=5)
+    assert query.endswith(" AND checkpoint_id < $3 ORDER BY checkpoint_id DESC LIMIT $4")
+    assert params == ["t1", "", "c9", 5]
+
+
+def test_filter_keys_never_reach_the_statement():
+    query, _ = documents.list_checkpoints_query(config(), KEYSPACE, filter={"x = 1 OR 1": 1, "source": "a"})
+    assert query == documents.list_checkpoints_query(config(), KEYSPACE)[0]
 
 
 def test_list_checkpoints_query_without_config():
@@ -155,8 +169,27 @@ def test_list_checkpoints_query_rejects_non_integer_limit():
 
 
 def test_list_checkpoints_query_truncates_float_limit():
-    query, _ = documents.list_checkpoints_query(None, KEYSPACE, limit=2.9)
-    assert query.endswith(" LIMIT 2")
+    query, params = documents.list_checkpoints_query(None, KEYSPACE, limit=2.9)
+    assert query.endswith(" LIMIT $1")
+    assert params == [2]
+
+
+def test_list_checkpoints_query_text_does_not_depend_on_limit():
+    # Prepared statements are cached by text: one statement must serve every limit.
+    texts = {documents.list_checkpoints_query(config(), KEYSPACE, limit=n)[0] for n in (1, 5, 100)}
+    assert len(texts) == 1
+
+
+def test_query_texts_do_not_contain_values():
+    # Values go in parameters, so each query shape is one prepared statement (and one captured plan).
+    secret = "value-that-must-not-appear"
+    values = {"configurable": {"thread_id": secret, "checkpoint_ns": secret, "checkpoint_id": secret}}
+    texts = [
+        documents.get_checkpoint_query(values, KEYSPACE)[0],
+        documents.pending_writes_query(values["configurable"], KEYSPACE)[0],
+        documents.list_checkpoints_query(values, KEYSPACE, filter={"source": secret}, before=values, limit=3)[0],
+    ]
+    assert all(secret not in text for text in texts)
 
 
 # The stored layout is user data that outlives releases. These expected documents are
@@ -245,3 +278,81 @@ def test_v2_1_0_documents_decode():
     assert restored.checkpoint["channel_values"] == {"step": 2}
     assert restored.metadata == {"source": "loop", "step": 2}
     assert restored.pending_writes == [("task-1", "items", "a")]
+
+
+@pytest.mark.parametrize("saver_cls", ["CouchbaseSaver", "AsyncCouchbaseSaver"])
+def test_savers_run_queries_as_prepared_statements(saver_cls):
+    # Prepared statements are planned once and can be captured by query plan stability in every mode.
+    cluster = mock.MagicMock()
+    saver = getattr(langgraph_checkpointer_couchbase, saver_cls)(cluster, "b", "s", "checkpoints", "checkpoint_writes")
+    saver._query("SELECT 1", ["p"])
+    _, options = cluster.query.call_args.args
+    assert options.get("adhoc") is False
+    assert options.get("positional_parameters") == ["p"]
+
+
+
+def stored_checkpoint(checkpoint_id, metadata):
+    _, doc, _ = documents.checkpoint_document(
+        SERDE, config(), {**empty_checkpoint(), "id": checkpoint_id}, metadata
+    )
+    return doc
+
+
+STORED = [
+    stored_checkpoint("c4", {"source": "loop", "step": 3}),
+    stored_checkpoint("c3", {"source": "input", "step": 2}),
+    stored_checkpoint("c2", {"source": "loop", "step": 1}),
+    stored_checkpoint("c1", {"source": "input", "step": 0}),
+]
+
+
+def selected_ids(filter, limit):
+    return [doc["checkpoint_id"] for doc in documents.select_documents(SERDE, STORED, filter, limit)]
+
+
+@pytest.mark.parametrize(
+    "filter, limit, expected",
+    [
+        (None, None, ["c4", "c3", "c2", "c1"]),
+        ({"source": "loop"}, None, ["c4", "c2"]),
+        ({"source": "input", "step": 0}, None, ["c1"]),
+        ({"source": "input"}, 1, ["c3"]),  # the limit counts matches, not rows
+        ({"source": "loop"}, 5, ["c4", "c2"]),
+        ({"source": "nope"}, None, []),
+        ({"missing_key": None}, None, ["c4", "c3", "c2", "c1"]),  # absent key equals None, as in LangGraph
+        ({"source": "loop"}, 0, []),
+        (None, 2.9, ["c4", "c3"]),
+    ],
+)
+def test_select_documents_filters_on_decoded_metadata(filter, limit, expected):
+    assert selected_ids(filter, limit) == expected
+
+
+def test_select_documents_stops_reading_at_limit():
+    read = []
+
+    def docs():
+        for doc in STORED:
+            read.append(doc["checkpoint_id"])
+            yield doc
+
+    assert [d["checkpoint_id"] for d in documents.select_documents(SERDE, docs(), {"source": "loop"}, 1)] == ["c4"]
+    assert read == ["c4"]
+
+
+def test_filter_skips_documents_without_metadata():
+    doc = stored_checkpoint("c0", {"source": "input"})
+    del doc["metadata"]
+    assert not documents.metadata_matches(SERDE, doc, {"source": "input"})
+    assert documents.metadata_matches(SERDE, doc, None)
+
+
+@pytest.mark.asyncio
+async def test_aselect_documents_matches_select_documents():
+    async def docs():
+        for doc in STORED:
+            yield doc
+
+    selected = [d["checkpoint_id"] async for d in documents.aselect_documents(SERDE, docs(), {"source": "input"}, 1)]
+    assert selected == ["c3"]

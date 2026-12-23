@@ -19,12 +19,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        python-version: ["3.10", "3.11", "3.12", "3.13", "3.14"]
+        python-version: ["3.11", "3.12", "3.13", "3.14"]
         couchbase-version: ["enterprise-7.6.12", "enterprise-8.0.3"]
         resolution: ["highest"]
         include:
           # Installs the lowest versions pyproject.toml allows, so the declared floors stay true.
-          - python-version: "3.10"
+          - python-version: "3.11"
             couchbase-version: "enterprise-8.0.3"
             resolution: "lowest-direct"
     name: test (py${{ matrix.python-version }}, ${{ matrix.couchbase-version }}${{ matrix.resolution == 'lowest-direct' && ', floors' || '' }})
@@ -112,7 +112,7 @@ jobs:
           done
 
       - name: Run Tests
-        run: pytest tests/test_documents.py tests/test_checkpointer.py tests/test_python_version_guard.py -v
+        run: pytest tests/test_documents.py tests/test_auth.py tests/test_jwt_harness.py tests/test_checkpointer.py tests/test_python_version_guard.py -v
 
       - name: Hatch build
         run: hatch build
