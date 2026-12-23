@@ -20,13 +20,15 @@ classifiers = [
   "Programming Language :: Python :: 3.12",
   "Programming Language :: Python :: 3.13",
   "Programming Language :: Python :: 3.14",
+  "Programming Language :: Python :: 3.15",
   "Programming Language :: Python :: Implementation :: CPython",
   "Programming Language :: Python :: Implementation :: PyPy",
 ]
 dependencies = [
   # Upper bounds only on packages whose API the saver implements or calls directly;
   # loosen them in a patch release once CI passes on the new major.
-  "couchbase>=4.6.4,<5",
+  # 4.7.0 is the first SDK whose wheels (cp311-abi3) cover Python 3.15; 4.6.x builds from source there.
+  "couchbase>=4.7.0,<5",
   "langgraph>=1.2.15",
   "langgraph-checkpoint>=4.3.0,<5",
   "langchain-core>=1.4.7",

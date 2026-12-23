@@ -19,12 +19,15 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        python-version: ["3.11", "3.12", "3.13", "3.14"]
+        python-version: ["3.11", "3.12", "3.13", "3.14", "3.15"]
         couchbase-version: ["enterprise-7.6.12", "enterprise-8.0.3"]
         resolution: ["highest"]
         include:
           # Installs the lowest versions pyproject.toml allows, so the declared floors stay true.
           - python-version: "3.11"
+            couchbase-version: "enterprise-8.0.3"
+            resolution: "lowest-direct"
+          - python-version: "3.15"
             couchbase-version: "enterprise-8.0.3"
             resolution: "lowest-direct"
     name: test (py${{ matrix.python-version }}, ${{ matrix.couchbase-version }}${{ matrix.resolution == 'lowest-direct' && ', floors' || '' }})
@@ -52,17 +55,18 @@ jobs:
       - name: Install Dependencies
         env:
           RESOLUTION: ${{ matrix.resolution }}
+        # The SDK must come from a wheel: fail here rather than compile it from source.
         run: |
           if [[ "$RESOLUTION" == "lowest-direct" ]]; then
             # Floors apply to the package only; test tools are installed at their newest.
             pip install uv
-            uv pip install --system --resolution lowest-direct -e .
+            uv pip install --system --resolution lowest-direct --only-binary couchbase -e .
             pip install pytest pytest-asyncio hatch
           else
             # The conformance suite needs langgraph-checkpoint 4.4+, above the floor, so only
             # these jobs install it; tests/test_conformance.py skips itself in the floors job.
             # Pinned: a new suite release adds tests, so bump it deliberately.
-            pip install -e . pytest pytest-asyncio hatch "langgraph-checkpoint-conformance==0.0.3"
+            pip install --only-binary couchbase -e . pytest pytest-asyncio hatch "langgraph-checkpoint-conformance==0.0.3"
           fi
           pip list | grep -iE '^(couchbase|langgraph|langgraph-checkpoint|langchain-core) '
 
