@@ -48,7 +48,7 @@ def authenticator(
 
     if uses_password and uses_jwt:
         raise ValueError("Pass either cb_username and cb_password, or cb_jwt_token, not both.")
-    if uses_jwt:
+    if cb_jwt_token is not None:
         return JwtAuthenticator(cb_jwt_token)
     if cb_username is None or cb_password is None:
         raise ValueError(

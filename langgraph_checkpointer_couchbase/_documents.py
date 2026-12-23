@@ -7,7 +7,7 @@ values. Keeping it in one place stops the two savers from drifting apart, and
 lets the layout be tested without a cluster.
 """
 import logging
-from typing import Any, AsyncIterable, AsyncIterator, Dict, Iterable, Iterator, List, Optional, Sequence, Tuple
+from typing import Any, AsyncIterable, AsyncIterator, Dict, Iterable, Iterator, List, Optional, Sequence, Tuple, cast
 
 from langchain_core.runnables import RunnableConfig
 from langgraph.checkpoint.base import (
@@ -202,9 +202,8 @@ def checkpoint_document(
     checkpoint_ns = config["configurable"]["checkpoint_ns"]
     checkpoint_id = checkpoint["id"]
 
-    type_, serialized_checkpoint = serde.dumps_typed(checkpoint)
-    if serialized_checkpoint:
-        serialized_checkpoint = _encode_binary(serialized_checkpoint)
+    type_, checkpoint_bytes = serde.dumps_typed(checkpoint)
+    serialized_checkpoint = _encode_binary(checkpoint_bytes) if checkpoint_bytes else checkpoint_bytes
 
     metadata_type, metadata_bytes = serde.dumps_typed(metadata)
     serialized_metadata = _encode_binary(metadata_bytes) if metadata_bytes else None
@@ -378,7 +377,8 @@ def checkpoint_tuple_from_document(
     return CheckpointTuple(
         {"configurable": {**configurable, "checkpoint_id": doc["checkpoint_id"]}},
         checkpoint,
-        metadata,
+        # None for documents without stored metadata, although LangGraph types it as required.
+        cast(CheckpointMetadata, metadata),
         {"configurable": {**configurable, "checkpoint_id": parent_checkpoint_id}} if parent_checkpoint_id else None,
         pending_writes,
     )
